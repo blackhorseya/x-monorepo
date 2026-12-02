@@ -86,8 +86,9 @@ WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_
 
 不相容變更，所以 minor 往上（0.3.95 → 0.4.0）。
 
-- **移除的 values 與 template**：`secrets.{postgresUrl,redisUrl,apiKeys,jwtHs256Secret,existingSecret}`、`templates/secret.yaml`、container 的 `envFrom`、`checksum/secrets` annotation、migrate hook 的 `<release>-migrate-env`。values 裡還留著 `secrets` 這個 key，`helm template`／`helm upgrade` 在 render 階段就失敗（kind 上以 0.3.95 的 values 檔升級實跑），不會讓 Pod 在沒有 Postgres URL 的情況下起來。
-- **升級時 Helm 會刪掉的資源**：`<release>-env` Secret（kind 實跑：0.3.95 升到 0.4.0 後 `kubectl get secret` 已無 `x-monorepo-env`）。`secrets.existingSecret` 指的、你自己管的 Secret 不在 chart 的 manifest 裡，Helm 不碰它，但新 chart 也不再讀它。
+- **資源名稱**：下文的 `<fullname>` 是 chart 的 `x-monorepo.fullname`（`_helpers.tpl`）：`fullnameOverride` 有設就用它；否則 release 名稱已含 chart 名 `x-monorepo` 時就是 release 名稱，不含時是 `<release>-x-monorepo`（例：release `api` → `api-x-monorepo`，release `x-monorepo` → `x-monorepo`）。Deployment 是 `<fullname>-rpc`、`<fullname>-worker`。`<release>` 只在指 Helm release 本身時用（`helm rollback <release>`）。
+- **移除的 values 與 template**：`secrets.{postgresUrl,redisUrl,apiKeys,jwtHs256Secret,existingSecret}`、`templates/secret.yaml`、container 的 `envFrom`、`checksum/secrets` annotation、migrate hook 的 `<fullname>-migrate-env`。values 裡還留著 `secrets` 這個 key，`helm template`／`helm upgrade` 在 render 階段就失敗（kind 上以 0.3.95 的 values 檔升級實跑），不會讓 Pod 在沒有 Postgres URL 的情況下起來。
+- **升級時 Helm 會刪掉的資源**：`<fullname>-env` Secret（kind 實跑：0.3.95 升到 0.4.0 後 `kubectl get secret` 已無 `x-monorepo-env`）。`secrets.existingSecret` 指的、你自己管的 Secret 不在 chart 的 manifest 裡，Helm 不碰它，但新 chart 也不再讀它。
 - **ServiceAccount**：設了 `configOverlay.volume` 就必須 `serviceAccount.create: false` 並帶 `serviceAccount.name`（預先建好的）。0.3.x 的 chart 自己 render 過 ServiceAccount（名稱是 `serviceAccount.name`，空的話是 `<fullname>`），**新的 `serviceAccount.name` 不能用那個名字**：它不在新 chart 的 manifest 裡，Helm 會在升級結束時刪掉它（kind 實跑：同名升級後 `kubectl get sa` 回 NotFound）。對真實 cluster 的 `helm install`／`helm upgrade`，chart 會偵測這種情況並在 render 時失敗；`helm template` 與 `--dry-run=client` 沒有 cluster，偵測不到，要自己注意。另建一個不同名字的 ServiceAccount，帶上雲端身分（見下）再升級。
 - **升級前要先備好**：(1) 另名的 ServiceAccount 與雲端身分；(2) 存著 overlay 檔內容的雲端 secret 與 SecretProviderClass；(3) values 換成 `configOverlay`。沒設 `configOverlay.volume` 的話：不掛 volume、不 render migrate hook，Pod 讀不到任何 secret key（見 `NOTES.txt` 的警告）。
 - **回退**：見下方「Secret：config overlay 與 Secrets Store CSI」的 rollback 界線，**image 不能單獨退**。
@@ -96,7 +97,7 @@ WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_
 
 這一版移除 `web/apps/console` 與它的發布、部署、CI：chart 不再有 console 的 Deployment／Service／Ingress／NetworkPolicy，release 不再推 `ghcr.io/blackhorseya/x-monorepo/console`。`web/`（Turborepo）、`web/packages/proto`、`task gen-ts` 保留。
 
-- **升級時 Helm 會刪掉的資源**：`helm template`（0.3.87，帶 `console.enabled=true`、`console.ingress.enabled=true`、`networkPolicy.enabled=true`）有 `<release>-console` 的 Deployment、Service、Ingress、NetworkPolicy 四個；0.3.88 沒有 console 的 template，同樣帶 `networkPolicy.enabled=true` 渲染不出任何 console 資源。實際的升級路徑是先從 values 拿掉 `console.enabled`（見下一條，否則 render 失敗），再升到 0.3.88，這四個資源就會從 release 刪掉。`console.enabled` 預設 off，沒開過的 release 渲染結果與 0.3.87 逐行相同（正規化掉 `helm.sh/chart` label 與註解後 0 行差異）。以上是 template 的比對，**沒有**在叢集上做 `helm upgrade` 實測。
+- **升級時 Helm 會刪掉的資源**：`helm template`（0.3.87，帶 `console.enabled=true`、`console.ingress.enabled=true`、`networkPolicy.enabled=true`）有 `<fullname>-console` 的 Deployment、Service、Ingress、NetworkPolicy 四個；0.3.88 沒有 console 的 template，同樣帶 `networkPolicy.enabled=true` 渲染不出任何 console 資源。實際的升級路徑是先從 values 拿掉 `console.enabled`（見下一條，否則 render 失敗），再升到 0.3.88，這四個資源就會從 release 刪掉。`console.enabled` 預設 off，沒開過的 release 渲染結果與 0.3.87 逐行相同（正規化掉 `helm.sh/chart` label 與註解後 0 行差異）。以上是 template 的比對，**沒有**在叢集上做 `helm upgrade` 實測。
 - **Helm values**：`console.enabled=true` 會讓 `helm template` 與 `helm install --dry-run=client` 在 render 階段失敗、exit 1（helm v4.3.0 實跑；`helm lint --strict` 在 v4.3.0 是 exit 0，所以不要拿 lint 當這個檢查的閘；`helm upgrade` 走同一個 render，未在叢集上跑；`console.enabled: the web console was removed in chart 0.3.88 …`），必須從 values 拿掉。只檢查 `console.enabled`；其他留著的 `console.*`、`networkPolicy.console.*` 不會報錯，只是沒有人讀（chart 沒有 `values.schema.json`），可以一併拿掉。
 - **NetworkPolicy**：`networkPolicy.enabled=true`、`networkPolicy.rpc.ingressFrom` 是空的、而且原本 `console.enabled=true` 的 release，0.3.87 的 rpc NetworkPolicy 只放行 console 的 pod；0.3.88 沒有 console，空的 `ingressFrom` 依既有規則是「該 port 對任何來源開」（rpc NetworkPolicy 不再有 `from`）。因為上面的檢查，這種 release 升到 0.3.88 不會被靜默放寬：`console.enabled` 還在 values 裡就先 render 失敗。拿掉 `console.enabled` 之前，先決定 `networkPolicy.rpc.ingressFrom`：要維持收緊就列出實際的來源（ingress controller、Prometheus 等），留空就是對任何來源開。`ingressFrom` 本來就有列的 release，0.3.88 只剩列出來的 peers。
 - **image**：最後一版含 console 的 chart 是 0.3.87（appVersion 0.70.7）；第一個不再發 console image 的 release 是本變更合併後的下一版，**尚未發布**。已發布的舊 image、舊 chart 不動。
@@ -131,7 +132,7 @@ DROP SCHEMA catalog CASCADE;
 ```
 
 - **回滾界線**：這份 notes 只涵蓋回滾到上一版 chart 0.3.72（v0.67.9）：它需要 catalog-rpc 與 `catalog` schema。若已 `DROP SCHEMA catalog`，該版的 catalog-rpc 與 rpc 仍然起得來、readiness 也會是 200（啟動與 readiness 只 ping Postgres，不查 `catalog.products`），但第一次讀寫 catalog 才會因缺表失敗，rpc 對 catalog 的呼叫可能回 `catalog.unavailable`（catalog-rpc 5xx 會被映射成這個；實際取決於 catalog-rpc 缺表時怎麼失敗，本次沒有實測）。所以健康檢查通過不代表回滾成功；要讓 catalog 請求恢復，必須先還原 schema 與資料（從 DROP 前的備份）。清除 schema 之前，先確認不需要回滾。回滾到更早的 chart 不在這份 notes 的範圍：拓樸隨版本不同（例如已核對的 0.3.35〔v0.53.0〕，catalog 在 rpc 行程內、沒有 catalog-rpc；其他版本沒有核對，不要假設），請看該版本自己的文件。
-- **以 Helm 部署時**：`helm upgrade` 到 0.3.73，chart 之前 render 過的 catalog-rpc 資源（Deployment、Service、ConfigMap；依當時的 values 還有 `<release>-catalog-rpc-env` Secret〔沒設 `secrets.catalogRpc.existingSecret` 才有〕、PDB〔`replicaCount` > 1 且開啟才有〕、ServiceMonitor〔`catalogRpc.serviceMonitor.enabled` 才有〕、NetworkPolicy〔`networkPolicy.enabled` 才有〕）因為模板移除，由 Helm 刪除。**不是 Helm 管的東西不會被動**，需要手動清理：
+- **以 Helm 部署時**：`helm upgrade` 到 0.3.73，chart 之前 render 過的 catalog-rpc 資源（Deployment、Service、ConfigMap；依當時的 values 還有 `<fullname>-catalog-rpc-env` Secret〔沒設 `secrets.catalogRpc.existingSecret` 才有〕、PDB〔`replicaCount` > 1 且開啟才有〕、ServiceMonitor〔`catalogRpc.serviceMonitor.enabled` 才有〕、NetworkPolicy〔`networkPolicy.enabled` 才有〕）因為模板移除，由 Helm 刪除。**不是 Helm 管的東西不會被動**，需要手動清理：
   - 自己管的 Secret（`secrets.catalogRpc.existingSecret` 指的那個）。
   - 沒有走這個 chart 部署的 catalog-rpc Deployment（以及它的 Service 等）。
   - 舊的 image tag：`ghcr.io/blackhorseya/x-monorepo/catalog-rpc:*` 的既有 tag 不受影響，之後不再發佈。
@@ -301,10 +302,10 @@ spec:
 
 #### 輪替
 
-app 只在啟動時讀一次 overlay（[config.md](config.md)），所以輪替後以 rollout 重啟生效，**不做 hot reload**。CSI driver 的 rotation 與 secret sync 是 alpha（GCP README「Install」的 NOTE）；開了 rotation reconciler 後 driver 會定期重新 mount（AWS README「Rotation」），但已經讀完檔的 process 不會重讀。
+app 只在啟動時讀一次 overlay（[config.md](config.md)），所以輪替後以 rollout 重啟生效，**不做 hot reload**。下面用 `app.kubernetes.io/instance=<release>` 標籤選這個 release 的 Deployment（rpc、worker；chart 的 labels 與 selectorLabels 都帶 `app.kubernetes.io/instance: {{ .Release.Name }}`，`_helpers.tpl`），不依賴 fullname。CSI driver 的 rotation 與 secret sync 是 alpha（GCP README「Install」的 NOTE）；開了 rotation reconciler 後 driver 會定期重新 mount（AWS README「Rotation」），但已經讀完檔的 process 不會重讀。
 
 ```bash
-kubectl -n <ns> rollout restart deployment/<release>-rpc deployment/<release>-worker
+kubectl -n <ns> rollout restart deployment -l app.kubernetes.io/instance=<release>
 ```
 
 prune CronJob 每次排程起一個新 Pod、migrate hook 每次 `helm upgrade` 起一個新 Job，兩者都在啟動時才讀 overlay，不用手動重啟。chart 的 `checksum/config` 只涵蓋 ConfigMap：chart 看不到 overlay 的內容，只改雲端 secret 的值再跑 `helm upgrade`，Pod 不會自己 roll。
@@ -324,15 +325,15 @@ prune CronJob 每次排程起一個新 Pod、migrate hook 每次 `helm upgrade` 
 
 (b) **chart 與 image 一起退**：`helm rollback <release> <revision>`（回到 0.3.95 或更早的 revision）。第一個支援 overlay 的**已發布** image 是 **1.0.0**：tag `v1.0.0` 的原始碼裡，`pkgs/platform/config/config.go:331` 定義 `OverlayEnv = EnvPrefix + "_CONFIG_OVERLAY"`，`config.go:353` 的 `refuseSecretsInBase` 在 base 檔含 secret key 時拒絕，`secrets.go:324` 的 `mergeOverlay` 讀 overlay；`apps/migrate/main.go:79` 的錯誤訊息也提到 `APP_CONFIG_OVERLAY`。1.0.0 以前的 image（含 chart 0.3.95 的 appVersion 0.73.1）不認得 overlay，不要搭 chart 0.4.0。
 
-**chart 0.3.96 + image 1.0.0 已經是 main 的狀態**（0.3.96 的 `appVersion` 是 1.0.0，secret 仍走 `<release>-env` 的 `envFrom`）。kind 實跑，從 GHCR 拉 `rpc`／`worker`／`migrate` 1.0.0：
+**chart 0.3.96 + image 1.0.0 已經是 main 的狀態**（0.3.96 的 `appVersion` 是 1.0.0，secret 仍走 `<fullname>-env` 的 `envFrom`）。kind 實跑，從 GHCR 拉 `rpc`／`worker`／`migrate` 1.0.0：
 
 - 0.3.96 + 1.0.0（`secrets.postgresUrl`／`redisUrl`）：rpc、worker Ready，log 為 `server listening`／`worker started`、`version: 1.0.0`。1.0.0 接受舊 chart 的環境變數路徑（`APP_POSTGRES_URL`／`APP_REDIS_URL`）。
 - 舊 chart 的 ConfigMap 不含 secret key：預設的 `config:` 裡沒有 `postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`，`helm template` 的 `config.yaml` 也沒有 anchor、alias、merge key（`toYaml` 的輸出）。**但**自己在 values 的 `config:` 底下寫 `postgres.url` 等 secret key 的人，升到 1.0.0 會被 loader 拒絕啟動（`refuseSecretsInBase`），要改放 `secrets.*`（舊 chart）或 overlay（0.4.0）。
-- 0.3.96 + 1.0.0 → 0.4.0 + 1.0.0（`serviceAccount.name` 用另一個名字、overlay 用 Secret volume）：`helm upgrade --wait` 成功，migrate hook 以 1.0.0 的 `migrate` image 跑完，rpc、worker 以新的 ServiceAccount 起來且 Ready，env 帶 `APP_CONFIG_OVERLAY`，`<release>-env` 被刪。
-- 從上面的 0.4.0 `helm rollback` 回 0.3.96 的 revision：成功，`<release>-env` 與舊 ServiceAccount 重新出現，Pod Ready。
+- 0.3.96 + 1.0.0 → 0.4.0 + 1.0.0（`serviceAccount.name` 用另一個名字、overlay 用 Secret volume）：`helm upgrade --wait` 成功，migrate hook 以 1.0.0 的 `migrate` image 跑完，rpc、worker 以新的 ServiceAccount 起來且 Ready，env 帶 `APP_CONFIG_OVERLAY`，`<fullname>-env` 被刪。
+- 從上面的 0.4.0 `helm rollback` 回 0.3.96 的 revision：成功，`<fullname>-env` 與舊 ServiceAccount 重新出現，Pod Ready。
 - 用 `serviceAccount.name` 指到舊 chart 建的同名 ServiceAccount（`x-monorepo`）升級：render 階段就被 guard 擋下（上面的 `lookup`）。
 
-(c) **回到舊 chart 需要重新有 `secrets.*` 或 `existingSecret`**。用 `helm rollback` 時 Helm 以該 revision 存下來的 values 重新 render（kind 實跑：升到 0.4.0 後 `helm rollback <release> 1`，`<release>-env` Secret 與舊的 ServiceAccount 都重新出現，Pod 正常）；不是用 `helm rollback`、而是 `helm upgrade` 裝舊 chart 的話，要自己再給 `secrets.*` 或 `existingSecret`。
+(c) **回到舊 chart 需要重新有 `secrets.*` 或 `existingSecret`**。用 `helm rollback` 時 Helm 以該 revision 存下來的 values 重新 render（kind 實跑：升到 0.4.0 後 `helm rollback <release> 1`，`<fullname>-env` Secret 與舊的 ServiceAccount 都重新出現，Pod 正常）；不是用 `helm rollback`、而是 `helm upgrade` 裝舊 chart 的話，要自己再給 `secrets.*` 或 `existingSecret`。
 
 ## DB 連線池容量（`postgres.max_open_conns`）
 
