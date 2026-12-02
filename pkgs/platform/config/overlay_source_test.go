@@ -11,39 +11,61 @@ import (
 // shape they have, so they have to hold when env also supplies the key, and they must not echo a name
 // or a value the file supplied.
 
-// A secret key whose value is a mapping is refused at the source check, with or without an env var that would
-// later overwrite it at decode time.
-func TestSource_MappingInPlaceOfASecretIsRefusedEvenWithEnv(t *testing.T) {
+// The matrix: every secret key × every value shape × env supplying the key or not × base or overlay. The source check
+// looks at the file alone, so env cannot change the answer: a mapping, a list or a null never passes, and a scalar in the
+// base file never passes either. Only a scalar in the overlay does.
+func TestSource_ShapeMatrix(t *testing.T) {
 	envFor := map[string]string{
 		"redis.url":             "APP_REDIS_URL=redis://unused:6379/0",
 		"postgres.url":          "APP_POSTGRES_URL=postgres://unused/db",
 		"auth.api_keys":         "APP_AUTH_API_KEYS=ops=0123456789abcdefAAAA",
 		"auth.jwt.hs256_secret": "APP_AUTH_JWT_HS256_SECRET=0123456789abcdef0123456789abcdef01",
 	}
-	shapes := map[string]string{
-		"empty mapping":      "{}",
-		"mapping with value": "{password: " + sentinel + "}",
-		"mapping with a key": "{" + sentinel + ": 1}",
-		"list":               "[" + sentinel + "]",
+	shapes := []struct {
+		name, yaml    string
+		overlayAccept bool // the only accepted cell: a scalar in the overlay
+	}{
+		{"scalar", "x-" + sentinel, true},
+		{"null", "null", false},
+		{"empty mapping", "{}", false},
+		{"mapping with a value", "{password: " + sentinel + "}", false},
+		{"mapping with a key", "{" + sentinel + ": 1}", false},
+		{"list", "[" + sentinel + "]", false},
 	}
 	for _, key := range secretKeys {
-		for name, shape := range shapes {
+		for _, sh := range shapes {
 			for _, where := range []string{"base", "overlay"} {
-				t.Run(where+"/"+key+"/"+name, func(t *testing.T) {
-					file := yamlFor(key, shape)
-					base, overlay := file, ""
-					if where == "overlay" {
-						base, overlay = "", file
+				for _, withEnv := range []bool{false, true} {
+					name := where + "/" + key + "/" + sh.name
+					var env []string
+					if withEnv {
+						name += "/env"
+						env = []string{envFor[key]}
 					}
-					_, _, _, err := loadWith(t, base, overlay, envFor[key])
-					if err == nil {
-						t.Fatalf("%s %q with the env var set was accepted", where, file)
-					}
-					if !strings.Contains(err.Error(), key) {
-						t.Errorf("error %q does not name %s", err, key)
-					}
-					noSentinel(t, err)
-				})
+					t.Run(name, func(t *testing.T) {
+						file := yamlFor(key, sh.yaml)
+						base, overlay := file, ""
+						if where == "overlay" {
+							base, overlay = "", file
+						}
+						_, _, _, err := loadWith(t, base, overlay, env...)
+						if where == "overlay" && sh.overlayAccept {
+							if err != nil && !withEnv { // a bare key may still fail its own validation; only a source refusal is wrong
+								if strings.Contains(err.Error(), "APP_CONFIG_OVERLAY=") {
+									t.Fatalf("a scalar in the overlay was refused at the source check: %v", err)
+								}
+							}
+							return
+						}
+						if err == nil {
+							t.Fatalf("%s %q (env=%v) was accepted", where, file, withEnv)
+						}
+						if !strings.Contains(err.Error(), key) {
+							t.Errorf("error %q does not name %s", err, key)
+						}
+						noSentinel(t, err)
+					})
+				}
 			}
 		}
 	}
