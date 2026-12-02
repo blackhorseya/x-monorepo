@@ -1,0 +1,194 @@
+//go:build unix
+
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/blackhorseya/x-monorepo/pkgs/platform/config"
+)
+
+// A file the loader checks is the file it loads: each file is read once, and the check and the load work on the same
+// bytes. A named pipe serves its contents one open at a time, so a path that is opened twice reads two different files,
+// the way a path replaced between two opens does, without leaning on timing. The first open gets the first content, every
+// later open the second.
+
+const sentinelKey = "snapshot-key-do-not-print"
+
+// serve makes a named pipe at path and answers its opens in order: contents[0] to the first, contents[1] to the next, and
+// so on. The function it returns reports how many opens a reader made, and then lets the writer go; call it after Load.
+func serve(t *testing.T, path string, contents ...string) func() int {
+	t.Helper()
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Skipf("no named pipes here: %v", err)
+	}
+	var opens atomic.Int32
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, c := range contents {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until a reader opens the pipe
+			if err != nil {
+				return
+			}
+			opens.Add(1) // counted as soon as the reader is there, before it has read anything
+			_, _ = f.WriteString(c)
+			_ = f.Close()
+			awaitReaderGone(path)
+		}
+	}()
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			// A writer still waiting for a reader (the loader read once and never came back) is let go by a reader that
+			// reads nothing.
+			if r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+				_ = r.Close()
+			}
+			<-done
+		})
+	}
+	t.Cleanup(release)
+
+	return func() int {
+		n := int(opens.Load())
+		release()
+
+		return n
+	}
+}
+
+// awaitReaderGone returns once nobody has the pipe open for reading. Without it the writer would open the pipe again
+// before the reader that just got its contents had seen the end of them, and that reader would go on into the next
+// contents. A pipe with no reader refuses a non-blocking open for writing (ENXIO), which is how it is told.
+func awaitReaderGone(path string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return // ENXIO: no reader (or the pipe is gone)
+		}
+		_ = f.Close()
+		runtime.Gosched()
+	}
+}
+
+// loadBounded runs Load and gives up after a while: a loader that opens the pipe again waits for a writer.
+func loadBounded(t *testing.T) (*config.AppConfig, error) {
+	t.Helper()
+	type result struct {
+		cfg *config.AppConfig
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		cfg, err := config.Load()
+		ch <- result{cfg, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.cfg, r.err
+	case <-time.After(20 * time.Second):
+		t.Fatal("Load did not return: it is waiting for a second writer on a file it already read")
+
+		return nil, nil
+	}
+}
+
+func TestSnapshot_BaseIsReadOnce(t *testing.T) {
+	secretBase := "auth:\n  mode: required\n  api_keys: " + sentinelKey + "\n"
+	for _, c := range []struct {
+		name     string
+		contents []string
+		setup    func(t *testing.T, dir string) string // returns the path the pipe is made at
+	}{
+		{"APP_CONFIG, the first read has a secret and the second does not", []string{secretBase, "{}\n"},
+			func(t *testing.T, dir string) string {
+				p := filepath.Join(dir, "base.yaml")
+				t.Setenv("APP_CONFIG", p)
+
+				return p
+			}},
+		{"the file found in ./configs, the first read has a secret and the second does not", []string{secretBase, "{}\n"},
+			func(t *testing.T, dir string) string {
+				if err := os.Mkdir(filepath.Join(dir, "configs"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				return filepath.Join(dir, "configs", "config.yaml")
+			}},
+		{"the file found in ., the first read has a secret and the second does not", []string{secretBase, "{}\n"},
+			func(t *testing.T, dir string) string { return filepath.Join(dir, "config.yaml") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := chdirTemp(t)
+			opened := serve(t, c.setup(t, dir), c.contents...)
+			cfg, err := loadBounded(t)
+			if err == nil {
+				t.Fatalf("a base file that held a secret key was accepted (auth.api_keys loaded as %q)", cfg.Auth.APIKeys)
+			}
+			if !strings.Contains(err.Error(), "auth.api_keys") || !strings.Contains(err.Error(), "does not belong in the base config file") {
+				t.Errorf("error %q is not the base-secret refusal", err)
+			}
+			if strings.Contains(err.Error(), sentinelKey) {
+				t.Errorf("the error carries the value from the file: %q", err)
+			}
+			if n := opened(); n != 1 {
+				t.Errorf("the base file was opened %d times, want 1", n)
+			}
+		})
+	}
+	// Both ways round: what is read is what is used, whichever read came first.
+	t.Run("the first read has no secret and the second has one: the first is what loads", func(t *testing.T) {
+		dir := chdirTemp(t)
+		p := filepath.Join(dir, "base.yaml")
+		t.Setenv("APP_CONFIG", p)
+		opened := serve(t, p, "log:\n  level: debug\n", secretBase)
+		cfg, err := loadBounded(t)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if cfg.Log.Level != "debug" || cfg.Auth.APIKeys != "" {
+			t.Errorf("loaded log.level=%q auth.api_keys=%q, want debug and none", cfg.Log.Level, cfg.Auth.APIKeys)
+		}
+		if n := opened(); n != 1 {
+			t.Errorf("the base file was opened %d times, want 1", n)
+		}
+	})
+}
+
+func TestSnapshot_OverlayIsReadOnce(t *testing.T) {
+	t.Run("the first read is not an overlay, the second is: the first is what is judged", func(t *testing.T) {
+		dir := chdirTemp(t)
+		p := filepath.Join(dir, "secrets.yaml")
+		t.Setenv("APP_CONFIG_OVERLAY", p)
+		opened := serve(t, p, "http:\n  addr: \":1\"\n", "redis:\n  url: redis://"+sentinelKey+"\n")
+		if _, err := loadBounded(t); err == nil {
+			t.Fatal("an overlay that held a key that is not a secret key was accepted")
+		}
+		if n := opened(); n != 1 {
+			t.Errorf("the overlay was opened %d times, want 1", n)
+		}
+	})
+	t.Run("the first read is an overlay, the second is not: the first is what loads", func(t *testing.T) {
+		dir := chdirTemp(t)
+		p := filepath.Join(dir, "secrets.yaml")
+		t.Setenv("APP_CONFIG_OVERLAY", p)
+		opened := serve(t, p, "redis:\n  url: redis://one\n", "http:\n  addr: \":1\"\n")
+		cfg, err := loadBounded(t)
+		if err != nil || cfg.Redis.URL != "redis://one" {
+			t.Fatalf("Load = %v, redis.url=%q", err, cfg.Redis.URL)
+		}
+		if n := opened(); n != 1 {
+			t.Errorf("the overlay was opened %d times, want 1", n)
+		}
+	})
+}

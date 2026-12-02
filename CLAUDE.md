@@ -27,7 +27,7 @@ task merge-ready -- <pr>   # merge 前必跑：PR 最新綠燈是不是對「現
 task release-snapshot      # goreleaser dry run → bin/dist（真的 release 由 main 上的 CI 綠燈自動觸發，不手動打 tag；沒改到會進 artifact 的檔案就被 gate 跳過，task release-gate 先看：列 releasable 檔 + 預測版號；每個 image（rpc／worker／migrate）與 checksums.txt 都由 cosign keyless 簽名、archive 另有 GitHub artifact attestation，發布後 verify job 跑 scripts/release-verify.sh 全驗一遍；snapshot 以 --skip=sign 跳過；CI 的 release-snapshot 另跑 scripts/rekor-v2-canary.sh——cosign 預設 signing config 出現非 v1 的 Rekor 就紅（#204 的 409 處理只適用 v1，見 #215），.github/workflows/rekor-canary.yml 每週再跑一次，紅了不要 rerun release）
 task poison -- list        # 看各 BC 的 poison 表；requeue <bc> <offset>…|all 送回原 topic、drop 刪掉（worker poison 子命令）
 task prune -- --older-than 720h --dry-run   # 刪每個 group 都 ack 過的 outbox 列 + 消費過的 inbox 列（worker prune；先 dry-run；NOTE 列出每個落後的 group 與最老未讀年齡：held back by = 過了 retention、behind = 還沒，--forget-group 刪掉不會再跑的）
-# 所有讀設定檔的 task（run／worker／poison／prune／migrate）都在命令裡 `export APP_CONFIG=<CONFIG>`，環境裡已有的 `APP_CONFIG` 不會蓋過；Task 的 `env:` 蓋不過 OS 環境（#358），不要再用 `env:` 設 `APP_CONFIG`。`scripts/task-config-test.sh`（CI 的 build job）從真 `task` 入口驗證這一點，路徑含空白也要成立
+# 所有讀設定檔的 task（run／worker／poison／prune／migrate）都在命令裡（Taskfile 的 `CONFIG_ENV`）`export APP_CONFIG=<CONFIG>; export APP_CONFIG_OVERLAY=<CONFIG_OVERLAY>`，環境裡已有的 `APP_CONFIG`／`APP_CONFIG_OVERLAY` 都不會蓋過；Task 的 `env:` 蓋不過 OS 環境（#358），不要再用 `env:` 設它們。`scripts/task-config-test.sh`（CI 的 build job）從真 `task` 入口驗證這一點，路徑含空白也要成立
 task helm-check            # deployments/helm/x-monorepo：每個 ci/*.yaml profile 跑 helm lint + kubeconform + check.py（derived 數字：grace period、hook 順序、prune args、ServiceMonitor / NetworkPolicy 的選擇器）
 task helm-kind             # 真裝，本機全套：同一個 cluster 上跑 `helm-kind-core`（CI 的 `helm-kind` job 跑的就是它）；helm-kind-up 只跑一次；helm-kind-down 刪 cluster
 task helm-kind-core        # kind cluster + deployments/helm/kind（拋棄式 Postgres / Redis）+ tree build 的 image（rpc／worker／migrate），install → smoke → upgrade → smoke；CI 的 `helm-kind` job
@@ -36,7 +36,7 @@ task helm-kind-down        # 刪 cluster。kind task（helm-kind-up／helm-kind�
 **驗證**：只有 `run.sh` 的入口檢查（#435 之後把三層驗證縮成這一個）。每個經 `{{.KIND_RUN}}` 的 kubectl／helm／`kind/*.sh` 在動手前，若 `bin/kind/kubeconfig-<名字>` 已存在，就要求它與 `kind get kubeconfig --name <名字>` 現在回的內容一致（cluster 的 server 位址與 context 名稱）；不一致、讀不出來、或 kind 沒有那個 cluster，就印出原因並 exit 1（fail closed）。context 名稱可以任意取，所以比的是 server 位址，不是名稱。檔案還不存在時放行（kubectl 自己會失敗）；`kind` 子命令不檢查（它們以名稱對容器引擎動作，create／delete 只增減自己在該檔的條目）。不再有靜態掃描 Taskfile 的 gate、`task --dry` 來源矩陣或兩個真 kind cluster 的 CI job；驗證是一次性的：從 `run.sh` 入口對「server 指向別處的 alias kubeconfig」與「與 kind 回報一致的 kubeconfig」各跑一次（結果貼在引入這個檢查的 PR），日後改 `run.sh` 的人照同樣方式重跑。
 
 **沒有被涵蓋的**（threat model）：(a) 腳本寫死 caller 真實的絕對路徑（例如 `/Users/<你>/.kube/config`）；(b) 用 `~user`、`getent passwd` 取得別的使用者 HOME 再去讀；(c) runner 底下的非 bash 子程序（`sh -c`、python、`env X=… cmd`）可以改自己的變數——`lock.sh` 只管 bash，靠 shim 補 flag；(d) `export -n` 能把變數從子程序環境拿掉（結果是子程序沒有 KUBECONFIG、HOME 又沒有 `.kube`，會失敗而不是連到別處）。這些要靠審查，不是 gate 能證明的。
-task run                   # build 後以 configs/local.yaml 跑 ./bin/rpc（Connect + gRPC + gRPC-Web 同 port；RPC 在 /api/<svc>/<Method> 與原生路徑都通，/api/docs 開）
+task run                   # build 後以 configs/local.yaml（base）+ configs/local.secrets.yaml（overlay，secret key）跑 ./bin/rpc（Connect + gRPC + gRPC-Web 同 port；RPC 在 /api/<svc>/<Method> 與原生路徑都通，/api/docs 開）
 ```
 
 跑單一測試：`go.work` 根目錄不是 module，`./...` 在那裡比不到任何東西，必須 `cd` 進 module：
@@ -156,9 +156,10 @@ port 只有 interface；adapter 持有 `usecasex.UseCase[I,O]`，不持有 `*use
 
 ## Config
 
-`platform/config.Load()`：defaults → YAML（`$APP_CONFIG`，否則 `./configs/config.yaml`）→ `APP_*` env，由低到高。
-`configs/local.yaml` gitignored，`task run` / `task migrate` 第一次會從 `config.example.yaml` 複製。
-注意：viper 忽略空 env，`APP_POSTGRES_URL=` 清不掉 key，要「不接 DB」請改 local.yaml。完整 key 表見 `docs/config.md`。
+`platform/config.Load()`：defaults → base YAML（`$APP_CONFIG`，否則 `./configs/config.yaml`）→ overlay YAML（`$APP_CONFIG_OVERLAY`，一個檔）→ `APP_*` env，由低到高。
+secret key（`AppConfig` 欄位上的 `secret:"true"` tag：`postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`）**不得出現在 base**（key 出現就拒絕，空值與 null 也算），overlay **只准** secret key；env 兩種都可以帶。base 與 overlay 都只接受單純 YAML（白名單：一個 document；mapping／list／scalar；沒有 anchor；原文不寫 tag；解析後型別限 map／seq／str／int／float／bool／null／timestamp）。overlay 的錯誤訊息不帶檔案裡的字串。啟動時讀一次，輪替後重啟。
+`configs/local.yaml`、`configs/local.secrets.yaml` gitignored，`task config`（`task run` / `task migrate` 等會先跑）第一次從 `config.example.yaml`、`secrets.example.yaml` 複製。
+注意：viper 忽略空 env，`APP_POSTGRES_URL=` 清不掉 key，要「不接 DB」請把 local.secrets.yaml 的整個 `postgres:` 區塊刪掉（只刪 `url` 那行會留下 null 的 `postgres:`，overlay 會拒絕）。完整 key 表見 `docs/config.md`。
 `auth.*`（mode / api_keys / jwt）見 `docs/config.md`。
 
 ## 新增東西的步驟

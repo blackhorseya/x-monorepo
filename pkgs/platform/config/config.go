@@ -3,20 +3,29 @@
 //
 // Sources, lowest to highest precedence:
 //  1. defaults (below)
-//  2. a YAML file: $APP_CONFIG if set (must exist; `task run`/`task migrate` point it at
+//  2. a YAML file, the base: $APP_CONFIG if set (must exist; `task run`/`task migrate` point it at
 //     the gitignored configs/local.yaml, seeded from configs/config.example.yaml), else
 //     the first of ./configs/config.yaml, ./config.yaml (optional)
-//  3. environment: APP_<SECTION>_<KEY>, e.g. APP_HTTP_ADDR, APP_POSTGRES_URL
+//  3. a YAML file, the overlay: $APP_CONFIG_OVERLAY if set (must exist and parse; one path)
+//  4. environment: APP_<SECTION>_<KEY>, e.g. APP_HTTP_ADDR, APP_POSTGRES_URL
 //
 // Every key has a default so an env var alone is enough — no file, no flags.
+//
+// Secrets and ordinary settings are kept apart by the loader. A field tagged `secret:"true"` is a
+// secret key (the tag is the only place that set is written down). The base file must not
+// contain one, and the overlay may contain nothing else; env may carry either. Both rules look at
+// which keys a file spells, so an empty or null value counts. The files are read once, at start:
+// a rotated secret takes effect when the process restarts.
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -90,7 +99,7 @@ type Auth struct {
 	// APIKeys are static keys as "name=key[:role|role…][,name=key…]" (one
 	// string so an env var can carry it). A matching X-API-Key header makes
 	// the principal {Subject: name, Roles: roles, Method: "api_key"}.
-	APIKeys string `mapstructure:"api_keys"`
+	APIKeys string `mapstructure:"api_keys" secret:"true"`
 	// AdminRole is the role that holds the platform.admin permission, which
 	// admin.v1.AdminService declares (default DefaultAdminRole); with auth.mode
 	// off nothing is checked.
@@ -115,7 +124,7 @@ type Auth struct {
 type JWT struct {
 	Issuer      string `mapstructure:"issuer"`
 	Audience    string `mapstructure:"audience"`
-	HS256Secret string `mapstructure:"hs256_secret"`
+	HS256Secret string `mapstructure:"hs256_secret" secret:"true"`
 	PublicKey   string `mapstructure:"public_key"`
 }
 
@@ -220,7 +229,7 @@ const (
 // Postgres configures the shared connection pool. An empty URL means "no
 // database": apps fall back to in-memory repositories (local dev, tests).
 type Postgres struct {
-	URL string `mapstructure:"url"` // e.g. postgres://user:pass@host:5432/db?sslmode=disable
+	URL string `mapstructure:"url" secret:"true"` // e.g. postgres://user:pass@host:5432/db?sslmode=disable
 
 	// ExpectTarget, when set, is the host:port every connection attempt for URL
 	// must dial; NewDB refuses to connect otherwise. It catches a host= (or a
@@ -252,7 +261,7 @@ type Postgres struct {
 // (apps/worker ProvideRedis), so a URL pointing at a Redis that is not
 // running is harmless there.
 type Redis struct {
-	URL string `mapstructure:"url"` // e.g. redis://:pass@host:6379/0
+	URL string `mapstructure:"url" secret:"true"` // e.g. redis://:pass@host:6379/0
 }
 
 // OTel configures OpenTelemetry export (traces + bridged Prometheus metrics)
@@ -317,7 +326,16 @@ const EnvPrefix = "APP"
 // FileEnv names the env var that points at an explicit config file.
 const FileEnv = EnvPrefix + "_CONFIG"
 
-// Load builds AppConfig from defaults, an optional YAML file and APP_* env vars.
+// OverlayEnv names the env var that points at the overlay: one YAML file holding secret keys only
+// (a Secrets Store CSI mount in a cluster, configs/local.secrets.yaml locally).
+const OverlayEnv = EnvPrefix + "_CONFIG_OVERLAY"
+
+// Load builds AppConfig from defaults, an optional base YAML file, an optional overlay of secret keys
+// and APP_* env vars.
+//
+// No error it returns carries a configuration value from the overlay or the environment: file
+// errors, YAML errors and decode errors quote the value they stop at, so those are reported as a
+// fixed class plus a path and key names.
 func Load() (*AppConfig, error) {
 	v := viper.New()
 	setDefaults(v)
@@ -326,16 +344,29 @@ func Load() (*AppConfig, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	if err := readFile(v); err != nil {
+	// The base file is read once: the check and the load work on the same bytes, so a file replaced while the process
+	// starts cannot be checked as one thing and loaded as another.
+	basePath, base, err := readBase(v)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseSecretsInBase(basePath, base); err != nil {
 		return nil, err
 	}
 	if err := refuseRemoved(v); err != nil {
 		return nil, err
 	}
+	// The selector is the env var and nothing else: through v it would also read a `config_overlay` key of the
+	// base file. An empty value is not set.
+	if path := os.Getenv(OverlayEnv); path != "" {
+		if err := mergeOverlay(v, path); err != nil {
+			return nil, err
+		}
+	}
 
 	var cfg AppConfig
 	if err := v.Unmarshal(&cfg); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
+		return nil, decodeError(err)
 	}
 
 	return &cfg, cfg.validate()
@@ -444,28 +475,64 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("worker.poll_interval", 200*time.Millisecond)
 }
 
-func readFile(v *viper.Viper) error {
+// readBase reads the base file once, loads it into v and returns its path and its bytes ("" and nil when there is none).
+// Nothing after this opens the path again. The file is APP_CONFIG when set (it must exist); otherwise the first of
+// config.<ext> in ./configs and in . that exists, in the order and with the extensions viper searches, and no file at all
+// is fine.
+func readBase(v *viper.Viper) (path string, data []byte, err error) {
 	v.SetConfigType("yaml")
 
 	// APP_CONFIG is read through viper too, so it honours the same prefix rules.
 	if explicit := v.GetString("config"); explicit != "" {
-		v.SetConfigFile(explicit)
-		if err := v.ReadInConfig(); err != nil {
-			return fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
+		data, err = os.ReadFile(explicit)
+		if err != nil {
+			return "", nil, fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
 		}
-		return nil
+		if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+			return "", nil, fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
+		}
+
+		return explicit, data, nil
 	}
 
-	v.SetConfigName("config")
-	v.AddConfigPath("configs")
-	v.AddConfigPath(".")
-	err := v.ReadInConfig()
-	var notFound viper.ConfigFileNotFoundError
-	if err != nil && !errors.As(err, &notFound) {
-		return fmt.Errorf("read config file: %w", err)
+	path = findBase()
+	if path == "" {
+		return "", nil, nil
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("read config file: %w", err)
+	}
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return "", nil, fmt.Errorf("read config file: %w", err)
 	}
 
-	return nil
+	return path, data, nil
+}
+
+// findBase is the search viper does for SetConfigName("config") with AddConfigPath("configs") and AddConfigPath("."):
+// per directory, config.<ext> for each extension viper supports, then a file named just config. A directory of that name
+// does not count. It looks at the directory entries only; the file is read by the caller.
+func findBase() string {
+	for _, dir := range []string{"configs", "."} {
+		candidates := make([]string, 0, len(viper.SupportedExts)+1)
+		for _, ext := range viper.SupportedExts {
+			candidates = append(candidates, filepath.Join(dir, "config."+ext))
+		}
+		candidates = append(candidates, filepath.Join(dir, "config"))
+		for _, p := range candidates {
+			// A path viper cannot stat is absent to it as well.
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
+
+				return p
+			}
+		}
+	}
+
+	return ""
 }
 
 func (x *AppConfig) validate() error {

@@ -15,7 +15,7 @@ func chdirTemp(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Chdir(dir)
-	for _, k := range []string{"APP_CONFIG", "APP_HTTP_ADDR", "APP_HTTP_DOCS", "APP_LOG_LEVEL", "APP_LOG_FORMAT", "APP_POSTGRES_URL"} {
+	for _, k := range []string{"APP_CONFIG", "APP_CONFIG_OVERLAY", "APP_HTTP_ADDR", "APP_HTTP_DOCS", "APP_LOG_LEVEL", "APP_LOG_FORMAT", "APP_POSTGRES_URL"} {
 		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
@@ -53,10 +53,16 @@ func TestLoad_FileThenEnvOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	yaml := "http:\n  addr: \":9090\"\n  docs: true\nlog:\n  level: debug\n  format: text\npostgres:\n  url: postgres://file\n"
+	yaml := "http:\n  addr: \":9090\"\n  docs: true\nlog:\n  level: debug\n  format: text\n"
 	if err := os.WriteFile(filepath.Join(dir, "configs", "config.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// postgres.url is a secret key: it comes from the overlay, never the base file.
+	overlay := filepath.Join(dir, "secrets.yaml")
+	if err := os.WriteFile(overlay, []byte("postgres:\n  url: postgres://file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_CONFIG_OVERLAY", overlay)
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -218,7 +224,7 @@ func TestLoad_ExampleFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.HTTP.Docs || cfg.Log.Format != "text" || cfg.Postgres.URL == "" {
+	if !cfg.HTTP.Docs || cfg.Log.Format != "text" {
 		t.Fatalf("unexpected example profile: %+v", cfg)
 	}
 }

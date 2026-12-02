@@ -1,7 +1,10 @@
 # Template for configs/local.yaml (gitignored). `task run` / `task migrate` copy it there on
 # first use and load it via APP_CONFIG; edit local.yaml freely, or pass CONFIG=<file>.
-# Every key can also be set as APP_<SECTION>_<KEY>; env beats file beats the built-in defaults.
+# Every key can also be set as APP_<SECTION>_<KEY>; env beats overlay beats this file beats the built-in defaults.
 # Values below are the local-dev profile — production should run on env vars.
+# Secret keys (postgres.url, redis.url, auth.api_keys, auth.jwt.hs256_secret) are NOT in this file and
+# the loader refuses them here, whatever the value: they live in configs/local.secrets.yaml (seeded from
+# configs/secrets.example.yaml), which APP_CONFIG_OVERLAY points at. See docs/config.md.
 
 http:
   addr: ":8080"
@@ -29,15 +32,15 @@ auth:
   # Static keys for X-API-Key, "name=key[:role|role],name=key" (≥16 chars each); the principal's
   # subject is the name, roles the list after the colon. A role holds the permission of the same name
   # ("<bc>.<function>", declared per method in the protos); admin_role holds platform.admin (admin.v1).
-  api_keys: ""
+  # auth.api_keys is a secret key: set it in configs/local.secrets.yaml, not here.
   admin_role: admin
   jwt:
     # Authorization: Bearer <token>. Exactly one of hs256_secret (≥32 bytes) or public_key (PEM:
     # RSA / EC / Ed25519, algorithm family pinned to the key type). exp is required; iss / aud are
-    # checked when set. Claims → principal: sub, name, roles.
+    # checked when set. Claims → principal: sub, name, roles. hs256_secret is a secret key (configs/local.secrets.yaml,
+    # not here); public_key is public data and stays here.
     issuer: ""
     audience: ""
-    hs256_secret: ""
     public_key: ""
   # External OIDC token verifier (platform/oidc). Off: nothing below is read. When on, every issuer needs
   # its audience (our client id); http issuers pass only on a loopback host or with allow_insecure_issuer
@@ -61,9 +64,9 @@ log:
   format: text  # json | text
 
 postgres:
-  # Matches `task compose-up` (deployments/docker/docker-compose.yaml); apps ping it at startup.
-  # Empty = no database: repositories fall back to in-memory; `task migrate -- up` needs it set.
-  url: postgres://app:app@127.0.0.1:5432/app?sslmode=disable
+  # postgres.url is a secret key: set it in configs/local.secrets.yaml (the example there matches
+  # `task compose-up`). Without one there is no database: repositories fall back to in-memory;
+  # `task migrate -- up` needs it.
   # Optional host:port every connection attempt must dial (host= overrides and fallback hosts
   # included); NewDB refuses to connect otherwise. Empty = no check. Target only, not TLS.
   expect_target: ""
@@ -77,9 +80,7 @@ postgres:
   conn_max_lifetime: 30m    # recycle: a pool should not pin itself to one backend forever
   conn_max_idle_time: 5m    # a burst's extra connections go back to the server
 
-redis:
-  # Only used (connected, pinged) when worker.broker is redis; `task compose-up` runs one here.
-  url: redis://127.0.0.1:6379/0
+# redis.url (secret key, configs/local.secrets.yaml) is only used (connected, pinged) when worker.broker is redis.
 
 otel:
   # OTLP/gRPC endpoint — `task compose-up` runs grafana/otel-lgtm here (Grafana :13000).
