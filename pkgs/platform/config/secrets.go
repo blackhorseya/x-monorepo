@@ -79,7 +79,7 @@ const (
 
 // scan is what one file spells, against the schema.
 type scan struct {
-	secrets map[string]shape // secret key → shape of the node found there (any node at all counts); shapeTwice when spelled more than once
+	secrets map[string]shape // secret key → shape of the node found there (any node at all counts)
 	known   map[string]bool  // known keys that are not secret (a section holding a scalar, a null section included)
 	unknown map[string]int   // schema path (or "" = top level) → how many unrecognised keys sit under it
 
