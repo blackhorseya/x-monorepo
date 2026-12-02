@@ -1,0 +1,330 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/spf13/viper"
+	"go.yaml.in/yaml/v3"
+)
+
+// This file keeps secrets and ordinary settings apart. Two rules govern it.
+//
+//   - A file is judged by the nodes it spells, found by walking it against the schema (the AppConfig
+//     struct), not by what is left after the files and env are merged: env can overwrite a node with a
+//     valid value, and the refusal must not disappear with it.
+//   - An error is built from schema constants and counts only. A name or a value found in a file is data
+//     from outside: a key under a secret field can be the secret itself. So no error carries a string
+//     from a file, and nothing here wraps a parser's or decoder's error.
+
+// schemaNode is one key of AppConfig as the YAML spells it (lower case, dotted).
+type schemaNode struct {
+	secret  bool // the field is tagged secret:"true"
+	section bool // the field is a struct: its keys are nested under it
+}
+
+// schema is every key of AppConfig, derived from the struct and its mapstructure / secret tags.
+func schema() map[string]schemaNode {
+	nodes := map[string]schemaNode{}
+	var walk func(rt reflect.Type, prefix string)
+	walk = func(rt reflect.Type, prefix string) {
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("mapstructure"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			key := prefix + name
+			section := f.Type.Kind() == reflect.Struct
+			nodes[key] = schemaNode{secret: f.Tag.Get("secret") == "true", section: section}
+			if section {
+				walk(f.Type, key+".")
+			}
+		}
+	}
+	walk(reflect.TypeFor[AppConfig](), "")
+
+	return nodes
+}
+
+// SecretKeys is the set of dotted keys (lower case) of the AppConfig fields tagged `secret:"true"`. It is
+// derived from the struct on every call and written nowhere else.
+func SecretKeys() map[string]bool {
+	keys := map[string]bool{}
+	for k, n := range schema() {
+		if n.secret {
+			keys[k] = true
+		}
+	}
+
+	return keys
+}
+
+// shape is what a node holds.
+type shape string
+
+const (
+	shapeScalar shape = "a single value"
+	shapeNull   shape = "null"
+	shapeMap    shape = "a mapping"
+	shapeList   shape = "a list"
+)
+
+// scan is what one file spells, against the schema.
+type scan struct {
+	secrets map[string]shape // secret key → shape of the node found there (any node at all counts)
+	known   map[string]bool  // known keys that are not secret (a section holding a scalar, a null section included)
+	unknown map[string]int   // schema path (or "" = top level) → how many unrecognised keys sit under it
+}
+
+// scanFile reads one file on its own (no defaults, no env, no other file) and walks it against the schema.
+// Keys are lower-cased; a dotted key spelled flat is the same node as the nested spelling. The error is a
+// class only: the parsers quote the text they stop at.
+func scanFile(data []byte) (*scan, error) {
+	var root any
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, errors.New("not a YAML document")
+	}
+	sc := &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}}
+	if root == nil {
+		return sc, nil // an empty file
+	}
+	pairs, ok := mapPairs(root)
+	if !ok {
+		return nil, errors.New("not a YAML mapping")
+	}
+	sc.walk(schema(), "", pairs)
+
+	return sc, nil
+}
+
+type pair struct{ key, val any }
+
+// mapPairs is the entries of a YAML mapping, whatever the key type.
+func mapPairs(v any) ([]pair, bool) {
+	switch m := v.(type) {
+	case map[string]any:
+		out := make([]pair, 0, len(m))
+		for k, val := range m {
+			out = append(out, pair{k, val})
+		}
+
+		return out, true
+	case map[any]any:
+		out := make([]pair, 0, len(m))
+		for k, val := range m {
+			out = append(out, pair{k, val})
+		}
+
+		return out, true
+	}
+
+	return nil, false
+}
+
+func shapeOf(v any) shape {
+	if v == nil {
+		return shapeNull
+	}
+	if _, ok := mapPairs(v); ok {
+		return shapeMap
+	}
+	if _, ok := v.([]any); ok {
+		return shapeList
+	}
+
+	return shapeScalar
+}
+
+func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []pair) {
+	for _, e := range entries {
+		raw, ok := e.key.(string)
+		if !ok {
+			sc.unknown[prefix]++
+
+			continue
+		}
+		cur := prefix
+		skip := false
+		for _, seg := range strings.Split(strings.ToLower(raw), ".") {
+			if nodes[cur].secret { // a node spelled under a secret key: a mapping where a value belongs
+				sc.secrets[cur] = shapeMap
+				skip = true
+
+				break
+			}
+			next := seg
+			if cur != "" {
+				next = cur + "." + seg
+			}
+			if _, known := nodes[next]; !known {
+				sc.unknown[cur]++
+				skip = true
+
+				break
+			}
+			cur = next
+		}
+		if skip {
+			continue
+		}
+		n := nodes[cur]
+		switch {
+		case n.secret:
+			sc.secrets[cur] = shapeOf(e.val)
+		case n.section:
+			if sub, isMap := mapPairs(e.val); isMap {
+				sc.walk(nodes, cur, sub)
+			} else {
+				sc.known[cur] = true // null or a scalar where a section belongs
+			}
+		default:
+			sc.known[cur] = true
+		}
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
+	return keys
+}
+
+// refuseSecretsInBase fails when the base file has a node at any secret key, whatever it holds: a value, an empty
+// string, null, a mapping, a list. Only the file is looked at. path "" is no file. A base file that does not
+// parse was already reported by the viper that read it.
+func refuseSecretsInBase(path string) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	sc, err := scanFile(data)
+	if err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	if len(sc.secrets) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%s sets secret key(s) %s: a secret does not belong in the base config file. Move them to the overlay file "+
+		"named by %s (locally configs/local.secrets.yaml, seeded from configs/secrets.example.yaml by `task config`), or set the "+
+		"APP_<SECTION>_<KEY> env var",
+		path, strings.Join(sortedKeys(sc.secrets), ", "), OverlayEnv)
+}
+
+// mergeOverlay reads the overlay and merges it over what v holds. The overlay holds secret keys, each a single
+// value, and nothing else. Its errors name the file (the path comes from the env var, not from a file) and
+// otherwise only schema keys, shape classes and counts.
+func mergeOverlay(v *viper.Viper, path string) error {
+	prefix := OverlayEnv + "=" + path + ": "
+	data, err := os.ReadFile(path) // follows symlinks: a Secrets Store CSI mount is a symlink chain
+	if err != nil {
+		class := "cannot be read"
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			class = "does not exist"
+		case errors.Is(err, os.ErrPermission):
+			class = "is not readable (permission denied)"
+		}
+
+		return errors.New(prefix + "the file " + class)
+	}
+	sc, err := scanFile(data)
+	if err != nil {
+		return errors.New(prefix + err.Error() + " (the parser's message is withheld: it quotes values)")
+	}
+	var problems []string
+	if known := sortedKeys(sc.known); len(known) > 0 {
+		problems = append(problems, "keys that are not secret keys: "+strings.Join(known, ", "))
+	}
+	if n := len(sc.unknown); n > 0 {
+		var where []string
+		total := 0
+		for _, parent := range sortedKeys(sc.unknown) {
+			total += sc.unknown[parent]
+			if parent == "" {
+				where = append(where, "the top level")
+			} else {
+				where = append(where, parent)
+			}
+		}
+		problems = append(problems, strconv.Itoa(total)+" unrecognised key(s) under "+strings.Join(where, ", ")+" (names withheld)")
+	}
+	var bad []string
+	for _, k := range sortedKeys(sc.secrets) {
+		if sc.secrets[k] != shapeScalar {
+			bad = append(bad, k+" is "+string(sc.secrets[k]))
+		}
+	}
+	if len(bad) > 0 {
+		problems = append(problems, "secret keys must hold a single value: "+strings.Join(bad, ", "))
+	}
+	if len(problems) > 0 {
+		return errors.New(prefix + "only secret keys, each a single value, may be set here; " + strings.Join(problems, "; ") +
+			" (secret keys: " + strings.Join(sortedKeys(SecretKeys()), ", ") + ")")
+	}
+	if err := v.MergeConfig(bytes.NewReader(data)); err != nil {
+		return errors.New(prefix + "cannot be merged (the parser's message is withheld: it quotes values)")
+	}
+
+	return nil
+}
+
+// decodeError reports a failed decode by the schema keys it failed on and a count of anything else. The decoder's
+// text quotes the value that did not fit, and a value can be a secret from the overlay or from env.
+func decodeError(err error) error {
+	nodes := schema()
+	seen := map[string]bool{}
+	other := 0
+	for _, name := range decodeKeys(err) {
+		if _, ok := nodes[strings.ToLower(name)]; ok {
+			seen[strings.ToLower(name)] = true
+		} else {
+			other++
+		}
+	}
+	msg := "decode config: wrong type or format"
+	if len(seen) > 0 {
+		msg += " for " + strings.Join(sortedKeys(seen), ", ")
+	}
+	if other > 0 {
+		msg += " (and " + strconv.Itoa(other) + " other key(s), names withheld)"
+	}
+
+	return errors.New(msg + " (the decoder's message is withheld: it quotes values)")
+}
+
+// decodeKeys is the field names of the innermost decode errors in err, which mapstructure joins.
+func decodeKeys(err error) []string {
+	var keys []string
+	if joined, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // a joined error is walked, not matched
+		for _, e := range joined.Unwrap() {
+			keys = append(keys, decodeKeys(e)...)
+		}
+
+		return keys
+	}
+	var de *mapstructure.DecodeError
+	if !errors.As(err, &de) {
+		return nil
+	}
+	if inner := decodeKeys(de.Unwrap()); len(inner) > 0 {
+		return inner
+	}
+
+	return []string{de.Name()}
+}

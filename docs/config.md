@@ -6,7 +6,7 @@
 
 `platform/config.Load()` 的來源由低到高：defaults → base YAML（`APP_CONFIG`）→ overlay YAML（`APP_CONFIG_OVERLAY`）→ `APP_*` 環境變數。
 base 找 `$APP_CONFIG`（指定就必須存在），否則依序找 `./configs/config.yaml`、`./config.yaml`，都沒有也沒關係。
-overlay 只在設了 `APP_CONFIG_OVERLAY` 時讀：值是**一個**檔案路徑（不支援清單），必須存在且能解析，否則拒絕啟動；空值等於沒設。
+overlay 只在環境變數 `APP_CONFIG_OVERLAY` 有值時讀（只看這個 env，不看 base 檔裡叫 `config_overlay` 的 key）：值是**一個**檔案路徑（不支援清單），必須存在且能解析，否則拒絕啟動；空值等於沒設。
 每個 key 都有 default，所以只靠環境變數就能跑。
 
 ### Secret key 與 overlay
@@ -15,13 +15,13 @@ overlay 只在設了 `APP_CONFIG_OVERLAY` 時讀：值是**一個**檔案路徑�
 
 - **secret key 只定義一次**：`AppConfig` 欄位上的 `secret:"true"` struct tag；loader 從 struct 推出集合（`config.SecretKeys()`），沒有另外維護的清單。
   目前是 `postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`。`auth.jwt.public_key` 是公開資料，不是 secret key。
-- **base 檔不得出現 secret key**：只看 key 有沒有被寫出來，空字串與 `null` 也算，大小寫變體（`Postgres: {Url: …}`）與扁平寫法（`"postgres.url": …`）視為同一個 key。
-  `APP_CONFIG` 指定的檔與自動找到的 `./configs/config.yaml`、`./config.yaml` 都算 base。錯誤訊息點名 key 與檔案，並指向 overlay。
-- **overlay 只准 secret key**：overlay 的每個 key 都必須在 secret key 集合裡；非 secret key、打錯或不存在的 key（例如 `postgres.uri`）都拒絕啟動，值是 `null` 或是清單／mapping 也拒絕。
-  空檔視為沒有 secret。base 的行為不變：未知 key 照舊被忽略。
+- **base 檔不得出現 secret key**：把檔案對著 schema 走一遍，只要 secret key 的路徑上有節點就拒絕，不看值也不看形狀：字串、空字串、`null`、空 mapping、非空 mapping、清單都算；大小寫變體（`Postgres: {Url: …}`）與扁平寫法（`"postgres.url": …`）視為同一個節點。
+  這個判斷只看檔案本身，在 env 合併之前完成，所以 env 帶了合法值也救不了這種 base。`APP_CONFIG` 指定的檔與自動找到的 `./configs/config.yaml`、`./config.yaml` 都算 base。錯誤訊息點名 key 與檔案，並指向 overlay。
+- **overlay 只准 secret key，而且值必須是單一值**：非 secret 的已知 key（例如 `http.addr`）、打錯或不存在的 key（例如 `postgres.uri`）都拒絕啟動；secret key 的值是 `null`、mapping 或清單也拒絕（同樣在 env 合併之前、只看檔案）。
+  空檔視為沒有 secret；只留 `postgres:` 這種 null 區塊不算空，會被拒絕。base 的行為不變：未知 key 照舊被忽略。
 - **env 不變**：`APP_*` 仍是最高優先，secret key 也可以只靠 env 帶入（沒設 `APP_CONFIG_OVERLAY` 的部署與測試照舊）。
-- **判斷「key 在不在」用各檔獨立解析**（沒有 defaults 的 viper）：secret key 都有 default，合併後的 key 集合一定列出它們。
-- **錯誤不帶值**：overlay 的讀檔、YAML、型別錯誤，以及合併後共用的 decode 錯誤，只寫固定分類、檔案路徑與 key 名稱；parser 與 decoder 的原始訊息會引用欄位值，所以不轉出。base 檔本身的讀檔與 YAML 解析錯誤維持原樣。
+- **判斷「key 在不在」用各檔獨立解析**（不含 defaults、env、其他檔，直接對 schema 走訪）：secret key 都有 default，合併後的 key 集合一定列出它們，而且 env 能蓋掉形狀不對的節點。
+- **錯誤不帶檔案裡的字串**：overlay 的讀檔、YAML、形狀錯誤，以及合併後共用的 decode 錯誤，只由 schema 常數（已知的 key 路徑）、形狀類別與數量組成；檔案裡出現的名稱（包括 secret 欄位底下不合法 mapping 的 key）不認得就只報「N 個不認得的 key」與它所在的 schema 路徑，不印名稱。parser 與 decoder 的原始訊息不轉出。base 檔本身的讀檔與 YAML 解析錯誤維持原樣。
 - **只在啟動時讀一次**：沒有 hot reload，secret 輪替後重啟 process 才生效。讀檔會 follow symlink（Secrets Store CSI 的 `..data` 結構）。
 - **不相容**：base 檔含 secret key 的部署（本機舊的 `local.yaml`、不經 chart 的部署）升級後會被拒絕；把那些 key 搬到 overlay，或改用 env。
 
@@ -35,7 +35,7 @@ overlay 只在設了 `APP_CONFIG_OVERLAY` 時讀：值是**一個**檔案路徑�
 | `local.secrets.yaml` | gitignored。`task config` 第一次從 `secrets.example.yaml` 複製過來，上面這些 task 透過 `APP_CONFIG_OVERLAY` 載入 |
 | 其他 | `configs/*` 全部 gitignored；`task run CONFIG=<file> CONFIG_OVERLAY=<file>` 可指定別的檔 |
 
-> 注意：env 不能把 key 清成空字串（viper 忽略空 env），所以要「不接 DB」請把 `local.secrets.yaml` 的 `postgres.url` 刪掉，不要 `APP_POSTGRES_URL=`。
+> 注意：env 不能把 key 清成空字串（viper 忽略空 env），所以要「不接 DB」請把 `local.secrets.yaml` 的整個 `postgres:` 區塊刪掉（只刪 `url` 那行會留下 null 的 `postgres:`，overlay 會拒絕），不要 `APP_POSTGRES_URL=`。
 
 | YAML key | 環境變數 | 預設 | 說明 |
 |---|---|---|---|

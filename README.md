@@ -35,7 +35,7 @@ task lint test      # 分層與 BC 邊界由 archtest 強制（`go test`）
 task compose-up     # 本機 Postgres + otel-lgtm（Grafana http://localhost:13000）
 task migrate -- up  # 跑每個 BC 的 migrations（service 啟動時不會自己跑）；第一次會把 config.example.yaml / secrets.example.yaml 複製成 configs/local.yaml / configs/local.secrets.yaml（gitignored）
 task run            # ./bin/rpc 讀 configs/local.yaml + configs/local.secrets.yaml（APP_CONFIG_OVERLAY）：Connect + gRPC + gRPC-Web 同一個 port、text log、/api/docs 開
-                    # 不想接 DB：把 local.secrets.yaml 的 postgres.url 刪掉（= in-memory repository）
+                    # 不想接 DB：把 local.secrets.yaml 的整個 `postgres:` 區塊刪掉（= in-memory repository；只刪 url 那行會留下 null 的 `postgres:`，會被拒絕）
 
 # admin.v1 的 RPC 要 platform.admin 權限，即 auth.admin_role 角色（auth 關著就直接打）；沒接 DB 會回 `admin.no_database`
 curl -X POST localhost:8080/api/admin.v1.AdminService/ListPoison \
