@@ -25,6 +25,7 @@ overlay 只在環境變數 `APP_CONFIG_OVERLAY` 有值時讀（只看這個 env�
 - **判斷「key 在不在」用各檔獨立解析**（不含 defaults、env、其他檔，直接對 schema 走訪）：secret key 都有 default，合併後的 key 集合一定列出它們，而且 env 能蓋掉形狀不對的節點。
 - **錯誤不帶檔案裡的字串**：overlay 的讀檔、YAML、形狀錯誤，以及合併後共用的 decode 錯誤，只由 schema 常數（已知的 key 路徑）、形狀類別與數量組成；檔案裡出現的名稱（包括 secret 欄位底下不合法 mapping 的 key）不認得就只報「N 個不認得的 key」與它所在的 schema 路徑，不印名稱。parser 與 decoder 的原始訊息不轉出。base 檔本身的讀檔與 YAML 解析錯誤維持原樣。
 - **只在啟動時讀一次**：沒有 hot reload，secret 輪替後重啟 process 才生效。讀檔會 follow symlink（Secrets Store CSI 的 `..data` 結構）。
+  base 與 overlay 各自只開檔一次，檢查與載入用的是同一份 bytes：啟動期間檔案被換掉，被檢查的就是被載入的那一份，不會出現「檢查看到 A、載入用 B」。
 - **不相容**：base 檔含 secret key 的部署（本機舊的 `local.yaml`、不經 chart 的部署）升級後會被拒絕；把那些 key 搬到 overlay，或改用 env。base 檔用了白名單以外的 YAML 語法（anchor、alias、merge key、原文寫出的 tag、多個 document）的部署（repo 內的範本與 chart 產生的 ConfigMap 都沒有）升級後也會被拒絕；改寫成單一 document、不用這些語法。
 
 `configs/` 裡：

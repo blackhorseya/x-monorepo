@@ -19,11 +19,13 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -342,10 +344,13 @@ func Load() (*AppConfig, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
-	if err := readFile(v); err != nil {
+	// The base file is read once: the check and the load work on the same bytes, so a file replaced while the process
+	// starts cannot be checked as one thing and loaded as another.
+	basePath, base, err := readBase(v)
+	if err != nil {
 		return nil, err
 	}
-	if err := refuseSecretsInBase(v.ConfigFileUsed()); err != nil {
+	if err := refuseSecretsInBase(basePath, base); err != nil {
 		return nil, err
 	}
 	if err := refuseRemoved(v); err != nil {
@@ -470,28 +475,64 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("worker.poll_interval", 200*time.Millisecond)
 }
 
-func readFile(v *viper.Viper) error {
+// readBase reads the base file once, loads it into v and returns its path and its bytes ("" and nil when there is none).
+// Nothing after this opens the path again. The file is APP_CONFIG when set (it must exist); otherwise the first of
+// config.<ext> in ./configs and in . that exists, in the order and with the extensions viper searches, and no file at all
+// is fine.
+func readBase(v *viper.Viper) (path string, data []byte, err error) {
 	v.SetConfigType("yaml")
 
 	// APP_CONFIG is read through viper too, so it honours the same prefix rules.
 	if explicit := v.GetString("config"); explicit != "" {
-		v.SetConfigFile(explicit)
-		if err := v.ReadInConfig(); err != nil {
-			return fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
+		data, err = os.ReadFile(explicit)
+		if err != nil {
+			return "", nil, fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
 		}
-		return nil
+		if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+			return "", nil, fmt.Errorf("read %s=%s: %w", FileEnv, explicit, err)
+		}
+
+		return explicit, data, nil
 	}
 
-	v.SetConfigName("config")
-	v.AddConfigPath("configs")
-	v.AddConfigPath(".")
-	err := v.ReadInConfig()
-	var notFound viper.ConfigFileNotFoundError
-	if err != nil && !errors.As(err, &notFound) {
-		return fmt.Errorf("read config file: %w", err)
+	path = findBase()
+	if path == "" {
+		return "", nil, nil
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("read config file: %w", err)
+	}
+	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
+		return "", nil, fmt.Errorf("read config file: %w", err)
 	}
 
-	return nil
+	return path, data, nil
+}
+
+// findBase is the search viper does for SetConfigName("config") with AddConfigPath("configs") and AddConfigPath("."):
+// per directory, config.<ext> for each extension viper supports, then a file named just config. A directory of that name
+// does not count. It looks at the directory entries only; the file is read by the caller.
+func findBase() string {
+	for _, dir := range []string{"configs", "."} {
+		candidates := make([]string, 0, len(viper.SupportedExts)+1)
+		for _, ext := range viper.SupportedExts {
+			candidates = append(candidates, filepath.Join(dir, "config."+ext))
+		}
+		candidates = append(candidates, filepath.Join(dir, "config"))
+		for _, p := range candidates {
+			// A path viper cannot stat is absent to it as well.
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				if abs, err := filepath.Abs(p); err == nil {
+					return abs
+				}
+
+				return p
+			}
+		}
+	}
+
+	return ""
 }
 
 func (x *AppConfig) validate() error {

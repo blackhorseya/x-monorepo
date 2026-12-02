@@ -298,15 +298,11 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // refuseSecretsInBase fails when the base file has a node at any secret key, whatever it holds: a value, an empty
-// string, null, a mapping, a list. Only the file is looked at. path "" is no file. A base file that does not
-// parse was already reported by the viper that read it.
-func refuseSecretsInBase(path string) error {
+// string, null, a mapping, a list. Only the file is looked at, as the bytes that were loaded: the file is not opened
+// again here. path "" is no file. A base file that does not parse was already reported by the viper that read it.
+func refuseSecretsInBase(path string, data []byte) error {
 	if path == "" {
 		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read config file %s: %w", path, err)
 	}
 	sc, err := scanFile(data)
 	if err != nil {
