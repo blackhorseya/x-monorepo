@@ -274,3 +274,122 @@ func TestSource_ErrorIsStableAcrossRuns(t *testing.T) {
 		noSentinel(t, err)
 	}
 }
+
+// Both files are plain YAML: one document, no anchor, no alias, no merge key. The YAML parser applies merges and
+// aliases before anything can look at the file, and reads only the first document, so a check made on the parsed
+// result is not a check of what the file says. These cells run from Load(), for the base and for the overlay.
+func TestSource_PlainYAMLOnly(t *testing.T) {
+	const (
+		anchorMsg = "anchor, alias or merge key"
+		docMsg    = "more than one YAML document"
+	)
+	s := sentinel
+	cells := []struct {
+		name          string
+		base, overlay string // the same idea, written for each file kind
+		want          string
+	}{
+		{"an anchor that is never used",
+			"log: &" + s + "\n  level: info\n",
+			"redis:\n  url: &" + s + " redis://x\n", anchorMsg},
+		{"an alias",
+			"otel:\n  service_name: &" + s + " svc\nworker:\n  consumer_group: *" + s + "\n",
+			"redis:\n  url: &" + s + " redis://x\npostgres:\n  url: *" + s + "\n", anchorMsg},
+		{"a merge key that overwrites an invalid node",
+			"redis:\n  <<: {url: {}}\n  url: redis://u\n",
+			"redis:\n  <<: {url: {}}\n  url: redis://u\n", anchorMsg},
+		{"a merge key that hides a secret",
+			"<<: {redis: {url: " + s + "}}\nredis: {}\n",
+			"<<: {redis: {url: " + s + "}}\nredis: {}\n", anchorMsg},
+		{"a merge key that hides an unknown key",
+			"http:\n  <<: {" + s + ": 1}\n  addr: \":1\"\n",
+			"redis:\n  <<: {" + s + ": 1}\n  url: redis://x\n", anchorMsg},
+		{"a merge key through an anchor",
+			"x: &" + s + " {url: " + s + "}\nredis:\n  <<: *" + s + "\n",
+			"x: &" + s + " {url: " + s + "}\nredis:\n  <<: *" + s + "\n", anchorMsg},
+		{"a second document with a secret",
+			"log: {level: info}\n---\nredis: {url: " + s + "}\n",
+			"redis: {url: redis://x}\n---\nredis: {url: " + s + "}\n", docMsg},
+		{"a second document without one",
+			"log: {level: info}\n---\nhttp: {addr: \":2\"}\n",
+			"redis: {url: redis://x}\n---\nhttp: {addr: \":2\"}\n", docMsg},
+		{"a trailing document marker",
+			"log: {level: info}\n---\n",
+			"redis: {url: redis://x}\n---\n", docMsg},
+	}
+	for _, c := range cells {
+		for _, where := range []string{"base", "overlay"} {
+			t.Run(where+"/"+c.name, func(t *testing.T) {
+				base, overlay := c.base, ""
+				if where == "overlay" {
+					base, overlay = "", c.overlay
+				}
+				_, basePath, overlayPath, err := loadWith(t, base, overlay)
+				if err == nil {
+					t.Fatalf("%s file was accepted", where)
+				}
+				if !strings.Contains(err.Error(), c.want) {
+					t.Errorf("error %q does not say %q", err, c.want)
+				}
+				if path := basePath + overlayPath; !strings.Contains(err.Error(), path) {
+					t.Errorf("error %q does not name the file %s", err, path)
+				}
+				noSentinel(t, err)
+			})
+		}
+	}
+}
+
+// What is still plain YAML: the cells that must keep loading, and the quoted "<<" which is a key like any other.
+func TestSource_PlainYAMLStillLoads(t *testing.T) {
+	for name, file := range map[string]string{
+		"an empty file":                      "",
+		"only a comment":                     "# nothing here\n",
+		"one document with a leading marker": "---\nlog:\n  level: info\n",
+		"one document with an end marker":    "log:\n  level: info\n...\n",
+	} {
+		t.Run("base/"+name, func(t *testing.T) {
+			if _, _, _, err := loadWith(t, file, ""); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+		})
+	}
+	for name, file := range map[string]string{
+		"an empty file":                      "",
+		"only a comment":                     "# nothing here\n",
+		"one document with a leading marker": "---\nredis:\n  url: redis://one\n",
+		"one document with an end marker":    "redis:\n  url: redis://one\n...\n",
+	} {
+		t.Run("overlay/"+name, func(t *testing.T) {
+			dir := chdirTemp(t)
+			path := filepath.Join(dir, "o.yaml")
+			if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("APP_CONFIG_OVERLAY", path)
+			if _, err := config.Load(); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+		})
+	}
+	t.Run("overlay: the leading marker still delivers its value", func(t *testing.T) {
+		cfg, _, _, err := loadWith(t, "", "---\nredis:\n  url: redis://one\n")
+		if err != nil || cfg.Redis.URL != "redis://one" {
+			t.Fatalf("Load = %v, redis.url=%q", err, cfg.Redis.URL)
+		}
+	})
+	// A quoted "<<" is the string "<<": not a merge key, so not that refusal.
+	t.Run("base: a quoted << is an ordinary unknown key", func(t *testing.T) {
+		for _, file := range []string{"\"<<\": {b: 2}\n", "'<<': x\n"} {
+			if _, _, _, err := loadWith(t, file, ""); err != nil {
+				t.Fatalf("Load %q: %v", file, err)
+			}
+		}
+	})
+	t.Run("overlay: a quoted << is refused as an unknown key, not as a merge key", func(t *testing.T) {
+		_, _, _, err := loadWith(t, "", "\"<<\": {b: 2}\n")
+		if err == nil || strings.Contains(err.Error(), "merge") || !strings.Contains(err.Error(), "unrecognised") {
+			t.Fatalf("error = %v, want an unrecognised-key refusal", err)
+		}
+	})
+}
