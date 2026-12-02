@@ -1,9 +1,13 @@
 # Profile 2: redis broker, autoscaling, ingress, auth required, prune with a forgotten group.
 imagePullSecrets: [{ name: ghcr }]   # exercises the field; the real packages are public
-secrets:
-  postgresUrl: postgres://app:app@postgres:5432/app?sslmode=disable
-  redisUrl: redis://redis:6379/0
-  apiKeys: "console=0123456789abcdef0123456789abcdef:admin"
+# The overlay is a projected volume with a custom file name (the file holds postgres.url, redis.url, auth.api_keys).
+serviceAccount: { create: false, name: x-monorepo }
+configOverlay:
+  fileName: app-secrets.yaml
+  volume:
+    projected:
+      sources:
+        - secret: { name: x-monorepo-overlay, items: [{ key: app-secrets.yaml, path: app-secrets.yaml }] }
 config:
   auth: { mode: required }
   otel: { endpoint: otel-collector:4317 }

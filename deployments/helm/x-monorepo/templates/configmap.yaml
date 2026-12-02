@@ -6,6 +6,6 @@ metadata:
   labels:
     {{- include "x-monorepo.labels" . | nindent 4 }}
 data:
-  # Loaded via APP_CONFIG. Secrets and the derived http.shutdown_* come in as env (env wins).
+  # Loaded via APP_CONFIG. The secret keys come from the overlay file (APP_CONFIG_OVERLAY) and the derived http.shutdown_* as env (env wins).
   config.yaml: |
     {{- toYaml .Values.config | nindent 4 }}

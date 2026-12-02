@@ -5,10 +5,11 @@ worker   {{ include "x-monorepo.fullname" . }}-worker  broker={{ .Values.config.
 {{- if .Values.prune.enabled }}
 prune    CronJob {{ .Values.prune.schedule | quote }}  worker prune --older-than={{ .Values.prune.olderThan }}{{ if .Values.prune.dryRun }} --dry-run{{ end }}
 {{- end }}
-{{- if not (include "x-monorepo.secretName" .) }}
+{{- if not (include "x-monorepo.overlayEnabled" .) }}
 
-!! No Postgres URL (secrets.postgresUrl / secrets.existingSecret): repositories are in-memory,
-   the migrate hook was skipped and prune has nothing to work on. Fine for a smoke test only.
+!! configOverlay.volume is empty: the pods read no secret file and the migrate hook was skipped.
+   Without a Postgres URL from elsewhere (your own env) repositories are in-memory and prune has
+   nothing to work on. Fine for a smoke test only.
 {{- end }}
 {{- if not .Values.imagePullSecrets }}
 

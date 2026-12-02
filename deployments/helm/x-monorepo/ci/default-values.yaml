@@ -1,7 +1,9 @@
 # Profile 1: defaults + a database. What a first install looks like.
 imagePullSecrets: [{ name: ghcr }]   # exercises the field; the real packages are public
-secrets:
-  postgresUrl: postgres://app:app@postgres:5432/app?sslmode=disable
+# The overlay comes from a plain Secret volume: CI has no CSI driver, and the chart does not care which volume source it is.
+serviceAccount: { create: false, name: x-monorepo }   # required with an overlay: the migrate hook runs before a chart-made SA exists
+configOverlay:
+  volume: { secret: { secretName: x-monorepo-overlay } }
 config:
   otel: { endpoint: otel-collector:4317 }
 worker:

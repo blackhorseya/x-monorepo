@@ -11,9 +11,12 @@ the only logic in it, so it is the only thing tested here.
 
 import os
 import re
+import subprocess
 import sys
 
 import yaml
+
+CHART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "x-monorepo")
 
 
 def main(profile: str) -> None:
@@ -80,23 +83,49 @@ def main(profile: str) -> None:
         expect(trig["metadata"]["threshold"], str(wa["lag"]["threshold"]), "lag threshold")
         expect(so["spec"]["scaleTargetRef"]["name"], worker["metadata"]["name"], "ScaledObject targets the worker")
 
-    # migrate: a pre-install/pre-upgrade hook with a Secret it can actually read at that time.
-    has_db = bool(values["secrets"].get("postgresUrl") or values["secrets"].get("existingSecret"))
+    # config overlay (APP_CONFIG_OVERLAY): set iff configOverlay.volume is. Every workload mounts the same volume
+    # and points APP_CONFIG_OVERLAY at it, the migrate hook included; unset means no volume, no env, no hook.
+    overlay = bool(values["configOverlay"]["volume"])
     job = find(docs, "Job", "-migrate")
-    check((job is not None) == (has_db and values["migrate"]["enabled"]), "migrate Job iff a Postgres URL is known")
+    check((job is not None) == (overlay and values["migrate"]["enabled"]), "migrate Job iff migrate.enabled and an overlay is set")
     if job:
         expect(job["metadata"]["annotations"]["helm.sh/hook"], "pre-install,pre-upgrade", "migrate hook")
-        ref = job["spec"]["template"]["spec"]["containers"][0]["envFrom"][0]["secretRef"]["name"]
-        src = docs.get(("Secret", ref))
-        if values["secrets"].get("existingSecret"):
-            expect(ref, values["secrets"]["existingSecret"], "migrate reads existingSecret")
+    cron = find(docs, "CronJob", "-prune")
+    pods = [("rpc", rpc["spec"]["template"]["spec"]), ("worker", worker["spec"]["template"]["spec"])]
+    if cron:
+        pods.append(("prune", cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]))
+    if job:
+        pods.append(("migrate", job["spec"]["template"]["spec"]))
+    sa = values["serviceAccount"]
+    want_file = f'/etc/x-monorepo-overlay/{values["configOverlay"]["fileName"]}'
+    for name, ps in pods:
+        pc = ps["containers"][0]
+        mounts = [m for m in pc.get("volumeMounts", []) if m["name"] == "config-overlay"]
+        vols = [v for v in ps.get("volumes", []) if v["name"] == "config-overlay"]
+        envs = [e for e in pc.get("env", []) if e["name"] == "APP_CONFIG_OVERLAY"]
+        check("envFrom" not in pc, f"{name}: no envFrom (secrets never reach the pod as env)")
+        if overlay:
+            check(len(mounts) == 1 and len(vols) == 1 and len(envs) == 1, f"{name}: overlay volume, mount and APP_CONFIG_OVERLAY")
+            expect(envs[0]["value"], want_file, f"{name}: APP_CONFIG_OVERLAY")
+            expect(mounts[0]["mountPath"] + "/" + values["configOverlay"]["fileName"], want_file, f"{name}: overlay mounted where APP_CONFIG_OVERLAY points")
+            check(mounts[0].get("readOnly") is True, f"{name}: overlay mounted read-only")
+            expect({k: v for k, v in vols[0].items() if k != "name"}, values["configOverlay"]["volume"], f"{name}: overlay volume is the configured volume source")
+            expect(ps.get("serviceAccountName"), sa["name"], f"{name}: runs as the pre-created ServiceAccount")
         else:
-            check(src is not None and "helm.sh/hook" in src["metadata"].get("annotations", {}), "migrate Secret is hook-scoped")
-            check(int(src["metadata"]["annotations"]["helm.sh/hook-weight"]) < int(job["metadata"]["annotations"]["helm.sh/hook-weight"]),
-                  "migrate Secret is created before the Job")
+            check(not mounts and not vols and not envs, f"{name}: no overlay volume, mount or env when none is set")
+    # `secrets` was removed in 0.4.0: an old values file must fail loudly, not start pods without a Postgres URL.
+    r = subprocess.run(["helm", "template", "t", CHART, "-f", profile, "--set", "secrets.postgresUrl=postgres://x"], capture_output=True, text=True)
+    check(r.returncode != 0 and "removed in chart 0.4.0" in " ".join(r.stderr.split()), f"a values file with `secrets` must fail to render (rc={r.returncode})")
+    if overlay:
+        check(find(docs, "ServiceAccount", "") is None, "no ServiceAccount rendered with an overlay (the pre-created one is used)")
+        # Setting an overlay without a pre-created ServiceAccount must fail at render time, with the reason.
+        for what, flags in (("serviceAccount.create=true", ["--set", "serviceAccount.create=true"]),
+                            ("serviceAccount.name empty", ["--set", "serviceAccount.name="])):
+            r = subprocess.run(["helm", "template", "t", CHART, "-f", profile, *flags], capture_output=True, text=True)
+            check(r.returncode != 0 and "migrate pre-install hook" in " ".join(r.stderr.split()),
+                  f"overlay with {what} must fail to render, naming the migrate hook (rc={r.returncode})")
 
     # prune: the CronJob runs the worker image with the retention from values.
-    cron = find(docs, "CronJob", "-prune")
     check((cron is not None) == values["prune"]["enabled"], "prune CronJob iff enabled")
     if cron:
         pc = cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
@@ -137,11 +166,10 @@ def main(profile: str) -> None:
     names = [e["name"] for e in c["env"]]
     check(len(names) == len(set(names)), f"rpc env has no duplicate names: {names}")
 
-    # Every app pod reads the same config file and, when there is one, the same Secret.
+    # Every long-running app pod reads the same config file.
     for d in (rpc, worker):
         cc = d["spec"]["template"]["spec"]["containers"][0]
         check(any(e["name"] == "APP_CONFIG" for e in cc["env"]), f'{d["metadata"]["name"]}: APP_CONFIG')
-        check(("envFrom" in cc) == has_db or bool(values["secrets"].get("existingSecret")), f'{d["metadata"]["name"]}: envFrom iff secrets')
 
     print(f"helm check {profile}: ok")
 

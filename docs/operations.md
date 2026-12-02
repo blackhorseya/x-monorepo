@@ -82,11 +82,22 @@ WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_
 ## Deploy（Helm）
 
 
+### Upgrade notes — chart 0.4.0：secret 改由 config overlay 提供（#627）
+
+不相容變更，所以 minor 往上（0.3.95 → 0.4.0）。
+
+- **資源名稱**：下文的 `<fullname>` 是 chart 的 `x-monorepo.fullname`（`_helpers.tpl`）：`fullnameOverride` 有設就用它；否則 release 名稱已含 chart 名 `x-monorepo` 時就是 release 名稱，不含時是 `<release>-x-monorepo`（例：release `api` → `api-x-monorepo`，release `x-monorepo` → `x-monorepo`）。Deployment 是 `<fullname>-rpc`、`<fullname>-worker`。`<release>` 只在指 Helm release 本身時用（`helm rollback <release>`）。
+- **移除的 values 與 template**：`secrets.{postgresUrl,redisUrl,apiKeys,jwtHs256Secret,existingSecret}`、`templates/secret.yaml`、container 的 `envFrom`、`checksum/secrets` annotation、migrate hook 的 `<fullname>-migrate-env`。values 裡還留著 `secrets` 這個 key，`helm template`／`helm upgrade` 在 render 階段就失敗（kind 上以 0.3.95 的 values 檔升級實跑），不會讓 Pod 在沒有 Postgres URL 的情況下起來。
+- **升級時 Helm 會刪掉的資源**：`<fullname>-env` Secret（kind 實跑：0.3.95 升到 0.4.0 後 `kubectl get secret` 已無 `x-monorepo-env`）。`secrets.existingSecret` 指的、你自己管的 Secret 不在 chart 的 manifest 裡，Helm 不碰它，但新 chart 也不再讀它。
+- **ServiceAccount**：設了 `configOverlay.volume` 就必須 `serviceAccount.create: false` 並帶 `serviceAccount.name`（預先建好的）。0.3.x 的 chart 自己 render 過 ServiceAccount（名稱是 `serviceAccount.name`，空的話是 `<fullname>`），**新的 `serviceAccount.name` 不能用那個名字**：它不在新 chart 的 manifest 裡，Helm 會在升級結束時刪掉它（kind 實跑：同名升級後 `kubectl get sa` 回 NotFound）。對真實 cluster 的 `helm install`／`helm upgrade`，chart 會偵測這種情況並在 render 時失敗；`helm template` 與 `--dry-run=client` 沒有 cluster，偵測不到，要自己注意。另建一個不同名字的 ServiceAccount，帶上雲端身分（見下）再升級。
+- **升級前要先備好**：(1) 另名的 ServiceAccount 與雲端身分；(2) 存著 overlay 檔內容的雲端 secret 與 SecretProviderClass；(3) values 換成 `configOverlay`。沒設 `configOverlay.volume` 的話：不掛 volume、不 render migrate hook，Pod 讀不到任何 secret key（見 `NOTES.txt` 的警告）。
+- **回退**：見下方「Secret：config overlay 與 Secrets Store CSI」的 rollback 界線，**image 不能單獨退**。
+
 ### Upgrade notes — chart 0.3.88：移除 web console（#597）
 
 這一版移除 `web/apps/console` 與它的發布、部署、CI：chart 不再有 console 的 Deployment／Service／Ingress／NetworkPolicy，release 不再推 `ghcr.io/blackhorseya/x-monorepo/console`。`web/`（Turborepo）、`web/packages/proto`、`task gen-ts` 保留。
 
-- **升級時 Helm 會刪掉的資源**：`helm template`（0.3.87，帶 `console.enabled=true`、`console.ingress.enabled=true`、`networkPolicy.enabled=true`）有 `<release>-console` 的 Deployment、Service、Ingress、NetworkPolicy 四個；0.3.88 沒有 console 的 template，同樣帶 `networkPolicy.enabled=true` 渲染不出任何 console 資源。實際的升級路徑是先從 values 拿掉 `console.enabled`（見下一條，否則 render 失敗），再升到 0.3.88，這四個資源就會從 release 刪掉。`console.enabled` 預設 off，沒開過的 release 渲染結果與 0.3.87 逐行相同（正規化掉 `helm.sh/chart` label 與註解後 0 行差異）。以上是 template 的比對，**沒有**在叢集上做 `helm upgrade` 實測。
+- **升級時 Helm 會刪掉的資源**：`helm template`（0.3.87，帶 `console.enabled=true`、`console.ingress.enabled=true`、`networkPolicy.enabled=true`）有 `<fullname>-console` 的 Deployment、Service、Ingress、NetworkPolicy 四個；0.3.88 沒有 console 的 template，同樣帶 `networkPolicy.enabled=true` 渲染不出任何 console 資源。實際的升級路徑是先從 values 拿掉 `console.enabled`（見下一條，否則 render 失敗），再升到 0.3.88，這四個資源就會從 release 刪掉。`console.enabled` 預設 off，沒開過的 release 渲染結果與 0.3.87 逐行相同（正規化掉 `helm.sh/chart` label 與註解後 0 行差異）。以上是 template 的比對，**沒有**在叢集上做 `helm upgrade` 實測。
 - **Helm values**：`console.enabled=true` 會讓 `helm template` 與 `helm install --dry-run=client` 在 render 階段失敗、exit 1（helm v4.3.0 實跑；`helm lint --strict` 在 v4.3.0 是 exit 0，所以不要拿 lint 當這個檢查的閘；`helm upgrade` 走同一個 render，未在叢集上跑；`console.enabled: the web console was removed in chart 0.3.88 …`），必須從 values 拿掉。只檢查 `console.enabled`；其他留著的 `console.*`、`networkPolicy.console.*` 不會報錯，只是沒有人讀（chart 沒有 `values.schema.json`），可以一併拿掉。
 - **NetworkPolicy**：`networkPolicy.enabled=true`、`networkPolicy.rpc.ingressFrom` 是空的、而且原本 `console.enabled=true` 的 release，0.3.87 的 rpc NetworkPolicy 只放行 console 的 pod；0.3.88 沒有 console，空的 `ingressFrom` 依既有規則是「該 port 對任何來源開」（rpc NetworkPolicy 不再有 `from`）。因為上面的檢查，這種 release 升到 0.3.88 不會被靜默放寬：`console.enabled` 還在 values 裡就先 render 失敗。拿掉 `console.enabled` 之前，先決定 `networkPolicy.rpc.ingressFrom`：要維持收緊就列出實際的來源（ingress controller、Prometheus 等），留空就是對任何來源開。`ingressFrom` 本來就有列的 release，0.3.88 只剩列出來的 peers。
 - **image**：最後一版含 console 的 chart 是 0.3.87（appVersion 0.70.7）；第一個不再發 console image 的 release 是本變更合併後的下一版，**尚未發布**。已發布的舊 image、舊 chart 不動。
@@ -121,7 +132,7 @@ DROP SCHEMA catalog CASCADE;
 ```
 
 - **回滾界線**：這份 notes 只涵蓋回滾到上一版 chart 0.3.72（v0.67.9）：它需要 catalog-rpc 與 `catalog` schema。若已 `DROP SCHEMA catalog`，該版的 catalog-rpc 與 rpc 仍然起得來、readiness 也會是 200（啟動與 readiness 只 ping Postgres，不查 `catalog.products`），但第一次讀寫 catalog 才會因缺表失敗，rpc 對 catalog 的呼叫可能回 `catalog.unavailable`（catalog-rpc 5xx 會被映射成這個；實際取決於 catalog-rpc 缺表時怎麼失敗，本次沒有實測）。所以健康檢查通過不代表回滾成功；要讓 catalog 請求恢復，必須先還原 schema 與資料（從 DROP 前的備份）。清除 schema 之前，先確認不需要回滾。回滾到更早的 chart 不在這份 notes 的範圍：拓樸隨版本不同（例如已核對的 0.3.35〔v0.53.0〕，catalog 在 rpc 行程內、沒有 catalog-rpc；其他版本沒有核對，不要假設），請看該版本自己的文件。
-- **以 Helm 部署時**：`helm upgrade` 到 0.3.73，chart 之前 render 過的 catalog-rpc 資源（Deployment、Service、ConfigMap；依當時的 values 還有 `<release>-catalog-rpc-env` Secret〔沒設 `secrets.catalogRpc.existingSecret` 才有〕、PDB〔`replicaCount` > 1 且開啟才有〕、ServiceMonitor〔`catalogRpc.serviceMonitor.enabled` 才有〕、NetworkPolicy〔`networkPolicy.enabled` 才有〕）因為模板移除，由 Helm 刪除。**不是 Helm 管的東西不會被動**，需要手動清理：
+- **以 Helm 部署時**：`helm upgrade` 到 0.3.73，chart 之前 render 過的 catalog-rpc 資源（Deployment、Service、ConfigMap；依當時的 values 還有 `<fullname>-catalog-rpc-env` Secret〔沒設 `secrets.catalogRpc.existingSecret` 才有〕、PDB〔`replicaCount` > 1 且開啟才有〕、ServiceMonitor〔`catalogRpc.serviceMonitor.enabled` 才有〕、NetworkPolicy〔`networkPolicy.enabled` 才有〕）因為模板移除，由 Helm 刪除。**不是 Helm 管的東西不會被動**，需要手動清理：
   - 自己管的 Secret（`secrets.catalogRpc.existingSecret` 指的那個）。
   - 沒有走這個 chart 部署的 catalog-rpc Deployment（以及它的 Service 等）。
   - 舊的 image tag：`ghcr.io/blackhorseya/x-monorepo/catalog-rpc:*` 的既有 tag 不受影響，之後不再發佈。
@@ -164,10 +175,10 @@ README 的 server / Events 節講的「部署要配合的行為」寫成算式�
 | 物件 | 怎麼接 app |
 |---|---|
 | ConfigMap `config.yaml` | `values.config` 原樣 render（key 同 `configs/config.example.yaml`），`APP_CONFIG` 指過去；預設 `http.docs: false`、`log.format: json`、`auth.mode: off` |
-| Secret `<release>-env` | `secrets.{postgresUrl,redisUrl,apiKeys,jwtHs256Secret}` → `APP_POSTGRES_URL` / `APP_REDIS_URL` / `APP_AUTH_API_KEYS` / `APP_AUTH_JWT_HS256_SECRET`（env 蓋過檔案）；或 `secrets.existingSecret` 用自己管的 |
+| config overlay（`configOverlay`） | 設了 `configOverlay.volume`（任一 volume source：CSI、Secret、projected）才有。每個 workload（rpc、worker、prune CronJob、migrate hook）把同一個 volume 唯讀掛到固定目錄 `/etc/x-monorepo-overlay`，`APP_CONFIG_OVERLAY` 指向 `/etc/x-monorepo-overlay/<configOverlay.fileName>`（預設 `secrets.yaml`）。檔裡只放 secret key（`postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`），契約見 [config.md](config.md)。chart 不 render SecretProviderClass（各 provider 寫法不同，自己管，範例見下方「Secret：config overlay 與 Secrets Store CSI」）。沒設：不掛 volume、不設 `APP_CONFIG_OVERLAY`、不 render migrate hook。chart 不再建立或讀取任何 k8s Secret |
 | rpc Deployment | liveness `/api/healthz`、readiness `/api/readyz`；`rpc.shutdown.{delaySeconds,timeoutSeconds}` 變成 `APP_HTTP_SHUTDOWN_*`，`terminationGracePeriodSeconds = delay + timeout + graceMargin`，`readiness.periodSeconds > delaySeconds` 直接 render 失敗。image 是 distroless 沒 shell，所以沒有 `preStop: sleep`——app 自己的 `shutdown_delay` 就是那個 sleep。 |
 | worker Deployment | **沒有 probe**（worker 沒 HTTP server；起不來會 exit 非 0 由 Deployment 重啟，健康看 `eventbus_*` gauge 與 alert）；`terminationGracePeriodSeconds` 預設 30，< 19 render 失敗 |
-| migrate Job | `pre-install,pre-upgrade` hook 跑 `migrate up`：新 code 不會先於新 schema 起來。hook 跑在 release 的 Secret 存在之前，所以 chart 另 render 一個 hook-scoped 的 `<release>-migrate-env`（跑完刪）；`existingSecret` 則直接讀它 |
+| migrate Job | `pre-install,pre-upgrade` hook 跑 `migrate up`：新 code 不會先於新 schema 起來。只在 `migrate.enabled` 且設了 overlay 時 render（Postgres URL 從 overlay 來）；沒設 overlay 就跳過。hook 只掛 overlay、只設 `APP_CONFIG_OVERLAY`，不掛 ConfigMap。hook 在 chart 自己建的 ServiceAccount 出現之前就跑，CSI provider 又以 pod 的 ServiceAccount 向雲端認證，所以設了 overlay 時 `serviceAccount.create` 必須是 `false`、`serviceAccount.name` 指到預先建好的 ServiceAccount，不符合就在 render 時失敗；所有 workload（含 hook）都用它 |
 | prune CronJob | `worker prune --older-than <prune.olderThan>`（預設 720h、每天一次、`concurrencyPolicy: Forbid`）；`prune.forgetGroups` 對應 `--forget-group`。alert「retention overdue」的 45d 是 720h 的 1.5×，改一個要一起改 |
 | auth.oidc（`config.auth.oidc`） | 外部 OIDC token verifier 的 values，原樣進 ConfigMap：`enabled`（預設 `false`，關著時不做 OIDC 語意驗證、不建 verifier）、`issuers[]`（`issuer` https、`audience`＝我們的 client id、`mapping` `bound`\|`auto_provision`、dev 才用的 `allow_insecure_issuer`）。**chart 不含 IdP**——Keycloak / Auth0 / Entra 自備；`auth.jwt` 也有設時，`auth.jwt.issuer` 要釘住且不得等於任一 OIDC issuer，否則 Pod 起不來。list 不能用 env 覆蓋，只能寫在 values。**template 的 rpc 沒有接 `server.ExternalIdentityResolver`，`enabled: true` 會在啟動時被拒絕**（見 chart 0.3.79 的 upgrade notes）；要用就自己實作並在 `apps/rpc` 的 wire 接上，契約見 [auth.md](auth.md) |
 | HPA / PDB / Ingress | rpc：CPU HPA（開了就不 render `replicas`、要有 `resources.requests.cpu`）、PDB 只在可能 >1 replica 時 render、Ingress 走 HTTP/1.1（Connect / gRPC-Web），原生 gRPC 要另外 h2c |
@@ -182,18 +193,147 @@ README 的 server / Events 節講的「部署要配合的行為」寫成算式�
 ```bash
 task helm-check    # 每個 ci/*.yaml profile：helm lint --strict → helm template | kubeconform -strict → deployments/helm/check.py
 helm install api deployments/helm/x-monorepo -n app --create-namespace \
-  --set-string secrets.postgresUrl='postgres://…' \
+  -f overlay-values.yaml \
   --set config.otel.endpoint=otel-collector:4317   # image 是 public 的 ghcr，不用 pull secret
 ```
 
-`check.py` 是 chart 裡唯一有邏輯的地方的測試：rpc 的 grace period 算式與 env、readiness period 的關係、worker 沒 probe、migrate hook
-與它的 Secret 的順序、prune 的 args。ServiceMonitor 選到 rpc Service 的 port、NetworkPolicy 的 peers（`ingressFrom` 原樣、空就不出 `from`）。`ci/` 四個 profile（預設 + DB；redis broker + HPA + ingress + auth required + worker 以 lag 擴縮（ScaledObject，kubeconform 用 CRDs-catalog 的 `keda.sh` schema 驗）；existingSecret；hardened：NetworkPolicy 列 ingress-nginx / monitoring + ServiceMonitor）。
+`overlay-values.yaml`（`configOverlay` 與預先建好的 ServiceAccount；`volume` 的內容就是一個 Kubernetes volume source）：
+
+```yaml
+serviceAccount: { create: false, name: x-monorepo-app }   # 事先建好，帶雲端身分（見下）。從 0.3.x 升級時不要用 0.3.x chart 建過的 SA 名稱（預設是 `<fullname>`，release 名 x-monorepo 就是 `x-monorepo`），否則 render 會被擋
+configOverlay:
+  fileName: secrets.yaml                               # 要等於 volume 提供的檔名
+  volume:
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes: { secretProviderClass: x-monorepo-secrets }
+```
+
+`check.py` 是 chart 裡唯一有邏輯的地方的測試：rpc 的 grace period 算式與 env、readiness period 的關係、worker 沒 probe、overlay（每個 workload 含 migrate hook 都掛 volume、`APP_CONFIG_OVERLAY` 指向它、沒設就不掛、沒設不 render migrate hook、設了卻沒有預建 ServiceAccount 時 render 失敗）、values 還留著 `secrets` 時 render 失敗、prune 的 args。ServiceMonitor 選到 rpc Service 的 port、NetworkPolicy 的 peers（`ingressFrom` 原樣、空就不出 `from`）。`ci/` 四個 profile（預設 + overlay（Secret volume）；redis broker + HPA + ingress + auth required + worker 以 lag 擴縮（ScaledObject，kubeconform 用 CRDs-catalog 的 `keda.sh` schema 驗）+ overlay（projected volume、自訂檔名）；hardened：NetworkPolicy 列 ingress-nginx / monitoring + ServiceMonitor + overlay；no-overlay：沒有 overlay、chart 自建 ServiceAccount、不 render migrate hook）。CI 沒有 CSI driver，profile 用一般的 Secret／projected volume 當載體，chart 不在乎 volume 的來源。
 在 CI 的 `helm` job 跑。真的裝一次是 `task helm-kind`（CI 的 `helm-kind` job）：起 kind cluster、`deployments/helm/kind/deps.yaml`
-放一個拋棄式 Postgres + Redis（chart 沒有 subchart dependency，production 接 managed DB，這份只給 smoke 用）、從 working tree build 三個 Go image（rpc / worker / migrate）
+放一個拋棄式 Postgres + Redis（chart 沒有 subchart dependency，production 接 managed DB，這份只給 smoke 用）、`kind/overlay-fixture.yaml` 在同一個 namespace 建 overlay 用的 Secret 與預建的 ServiceAccount（kind 沒有 CSI driver，也沒有雲端身分：CSI provider 以 ServiceAccount 向雲端認證這一段**沒有實測**）、從 working tree build 三個 Go image（rpc / worker / migrate）
 `kind load` 進去、`helm upgrade --install --wait` 兩次（第一次走 pre-install hook、第二次走 pre-upgrade），每次跑 `kind/smoke.sh`：
 rpc 的 `/api/readyz` 與 `/api/version`。本機約 1 分鐘（cluster 已存在時），`task helm-kind-down` 刪 cluster。
 沒有叢集裝 KEDA：worker 以 lag 擴縮的 ScaledObject 只在 `helm` job 驗 render 與 schema，KEDA operator 是否接受它、`--wait` 是否成功、OTLP collector 到 Prometheus 是否起得來都不驗。「依 consumer lag 實際擴縮 worker」暫時沒有載具（沒有 BC 發 event；#518「已知缺口」未定案）。
 `appVersion`（image.tag 空時用它）由 release.yml 的 `chart` job 在每次發版後開一支 chart-only PR 跟上（bot push 不會觸發 CI，所以它自己 `gh workflow run ci.yml`；要 repo 開「Allow GitHub Actions to create and approve pull requests」，沒開就只推 branch、summary 給 compare 連結）；chart 本身沒有 publish 到 OCI registry。
+
+### Secret：config overlay 與 Secrets Store CSI
+
+chart 不建立 k8s Secret。secret key（`postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`）放在**一個 YAML 檔**，由 `configOverlay.volume` 掛進每個 workload，`APP_CONFIG_OVERLAY` 指向它；檔裡只准有 secret key，base（ConfigMap）裡出現 secret key 時 binary 拒絕啟動（契約與錯誤訊息見 [config.md](config.md)）。檔案內容就是整份 overlay：
+
+```yaml
+postgres:
+  url: postgres://…
+redis:
+  url: redis://…
+```
+
+做法：把這份 YAML 當成**一筆**雲端 secret 的值，用 Secrets Store CSI 把它掛成**一個檔**，檔名要等於 `configOverlay.fileName`（預設 `secrets.yaml`）。chart 不 render SecretProviderClass，由你管理；`configOverlay.volume` 是一個通用的 volume source，與 provider 無關。
+
+**以下兩份範例都沒有在真實的 EKS 或 GKE 叢集上跑過（未實測）。** 欄位與寫法逐項來自各 provider 的官方 repo；`task helm-kind` 也驗不到這一段（kind 沒有 CSI driver、沒有雲端身分，CI 用一般的 Secret／projected volume 當載體）。
+
+#### chart 端（兩個 provider 相同）
+
+```yaml
+serviceAccount: { create: false, name: x-monorepo-app }   # 預先建好，帶雲端身分
+configOverlay:
+  fileName: secrets.yaml                                   # = SecretProviderClass 裡的檔名
+  volume:
+    csi:
+      driver: secrets-store.csi.k8s.io
+      readOnly: true
+      volumeAttributes: { secretProviderClass: x-monorepo-secrets }   # = 下面 SecretProviderClass 的 metadata.name
+```
+
+| 欄位 | 出處 |
+|---|---|
+| `csi.driver: secrets-store.csi.k8s.io`、`readOnly: true`、`volumeAttributes.secretProviderClass` | AWS provider repo 的 [`examples/ExampleDeployment-IRSA.yaml`](https://github.com/aws/secrets-store-csi-driver-provider-aws/blob/main/examples/ExampleDeployment-IRSA.yaml)（Deployment 的 `volumes[].csi`） |
+| volume 掛在 Pod 的 ServiceAccount 之下認證 | AWS repo README「Usage」（Pod 用 IRSA／EKS Pod Identity 的 service account 取 secret）；GCP repo README「Usage → Secret Manager」（"The provider will use the workload identity of the pod that a secret is mounted onto"） |
+
+#### AWS（Secrets Manager，IRSA 或 EKS Pod Identity）
+
+```yaml
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: x-monorepo-secrets
+spec:
+  provider: aws
+  parameters:
+    region: us-east-1                  # 建議填：不填時 provider 會去讀 node 的 topology label，每次 mount 多一次查詢
+    # usePodIdentity: "true"           # 用 EKS Pod Identity 時才開；不填 = IRSA
+    objects: |
+      - objectName: "x-monorepo/overlay"
+        objectType: "secretsmanager"
+        objectAlias: "secrets.yaml"
+```
+
+| 欄位 | 出處 |
+|---|---|
+| `apiVersion: secrets-store.csi.x-k8s.io/v1`、`kind: SecretProviderClass`、`spec.provider: aws`、`spec.parameters` | [aws/secrets-store-csi-driver-provider-aws README「SecretProviderClass options」](https://github.com/aws/secrets-store-csi-driver-provider-aws#secretproviderclass-options) |
+| `parameters.objects`（YAML 字串的 list）、`objectName`（Secrets Manager 的 SecretId：名字或完整 ARN）、`objectType: "secretsmanager"` | 同上「SecretProviderClass options」`objects` 與子欄位 `objectName`／`objectType` |
+| `objectAlias`：掛載後的檔名；不填時檔名 = `objectName`（含 `/` 會被換成 `_`，`pathTranslation` 預設） | 同上 `objectAlias`、`pathTranslation` |
+| `region`：選填；不填時由 node 的 `topology.kubernetes.io/region` label 查，有額外開銷 | 同上 `region` |
+| `usePodIdentity`：`"true"` 走 EKS Pod Identity，不填預設 IRSA | 同上 `usePodIdentity` |
+| IAM：`secretsmanager:GetSecretValue`、`secretsmanager:DescribeSecret`，範圍收斂到這一筆 secret | 同上「Usage」的 access policy 範例 |
+| ServiceAccount：IRSA 用 `eksctl create iamserviceaccount`、Pod Identity 用 `eksctl create podidentityassociation --service-account-name …` | 同上「Usage → Option 1／Option 2」 |
+
+#### GCP（Secret Manager，GKE Workload Identity）
+
+```yaml
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: x-monorepo-secrets
+spec:
+  provider: gcp
+  parameters:
+    secrets: |
+      - resourceName: "projects/<PROJECT_ID>/secrets/x-monorepo-overlay/versions/latest"
+        path: "secrets.yaml"
+```
+
+| 欄位 | 出處 |
+|---|---|
+| `apiVersion`、`kind`、`spec.provider: gcp`、`parameters.secrets`（YAML 字串的 list）、每筆的 `resourceName: "projects/<PROJECT_ID>/secrets/<name>/versions/latest"` 與 `path`（掛載後的檔名） | [GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp 的 `examples/app-secrets.yaml.tmpl`](https://github.com/GoogleCloudPlatform/secrets-store-csi-driver-provider-gcp/blob/main/examples/app-secrets.yaml.tmpl)；README「Usage → Secret Manager」說明這個 example 把 secret 掛到 `/var/secrets/good1.txt` |
+| IAM：`roles/secretmanager.secretAccessor` 綁給 `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<PROJECT_ID>.svc.id.goog/subject/ns/<namespace>/sa/<service account>` | 同 README「Usage → Secret Manager」的 `gcloud secrets add-iam-policy-binding` |
+| 叢集要開 Workload Identity、裝 Secrets Store CSI driver v1.0.1 以上與 provider DaemonSet | 同 README「Install」 |
+
+#### 輪替
+
+app 只在啟動時讀一次 overlay（[config.md](config.md)），所以輪替後以 rollout 重啟生效，**不做 hot reload**。下面用 `app.kubernetes.io/instance=<release>` 標籤選這個 release 的 Deployment（rpc、worker；chart 的 labels 與 selectorLabels 都帶 `app.kubernetes.io/instance: {{ .Release.Name }}`，`_helpers.tpl`），不依賴 fullname。CSI driver 的 rotation 與 secret sync 是 alpha（GCP README「Install」的 NOTE）；開了 rotation reconciler 後 driver 會定期重新 mount（AWS README「Rotation」），但已經讀完檔的 process 不會重讀。
+
+```bash
+kubectl -n <ns> rollout restart deployment -l app.kubernetes.io/instance=<release>
+```
+
+prune CronJob 每次排程起一個新 Pod、migrate hook 每次 `helm upgrade` 起一個新 Job，兩者都在啟動時才讀 overlay，不用手動重啟。chart 的 `checksum/config` 只涵蓋 ConfigMap：chart 看不到 overlay 的內容，只改雲端 secret 的值再跑 `helm upgrade`，Pod 不會自己 roll。
+
+#### rollback 界線
+
+> **警告：image 不能單獨退。** 退到不認得 `APP_CONFIG_OVERLAY` 的 image 後，rpc 可能照常 Ready、卻在 in-memory 模式運作，**寫入會靜默遺失**。要退，就 chart 與 image 一起退（`helm rollback`），見 (b)。
+
+(a) **只退 image、不退 chart**（舊 image＋新 chart 的 overlay 設定）。在 kind 上，用不含 overlay 支援的原始碼（chart 0.3.95 當時的 main）build 出 rpc／worker／migrate 三個 image，搭 0.4.0 chart、`--set image.tag=<那組 image>` 實跑（這組 binary 不認得 `APP_CONFIG_OVERLAY`），各 workload 的結果：
+
+| workload | 結果 |
+|---|---|
+| migrate hook | Job 失敗，log：`postgres.url is required (APP_POSTGRES_URL or configs/local.yaml)`；`backoffLimit: 2` → 3 個 Pod 都失敗；`helm upgrade` 以 `pre-upgrade hooks failed … Job Failed` 中止，原本在跑的 rpc／worker Pod 不動 |
+| worker（hook 用 `--no-hooks` 繞過後） | 起不來，CrashLoop／Error。`config.worker.broker: postgres`：`postgres.url is required: the event tables are the outbox the worker reads or forwards`；`broker: redis`：`worker.broker is redis but redis.url is empty` |
+| rpc，`broker: postgres`（chart 預設） | **起得來、readiness 回 200**（`/api/readyz` 回 `{}`），但沒有 Postgres 連線：`apps/rpc/app.go:73`「nil db = in-memory repositories, nothing to probe」，所以資料不落地、readiness 也不會報警 |
+| rpc，`broker: redis` | 和 worker 一樣退出：`worker.broker is redis but redis.url is empty` |
+
+(b) **chart 與 image 一起退**：`helm rollback <release> <revision>`（回到 0.3.95 或更早的 revision）。第一個支援 overlay 的**已發布** image 是 **1.0.0**：tag `v1.0.0` 的原始碼裡，`pkgs/platform/config/config.go:331` 定義 `OverlayEnv = EnvPrefix + "_CONFIG_OVERLAY"`，`config.go:353` 的 `refuseSecretsInBase` 在 base 檔含 secret key 時拒絕，`secrets.go:324` 的 `mergeOverlay` 讀 overlay；`apps/migrate/main.go:79` 的錯誤訊息也提到 `APP_CONFIG_OVERLAY`。1.0.0 以前的 image（含 chart 0.3.95 的 appVersion 0.73.1）不認得 overlay，不要搭 chart 0.4.0。
+
+**chart 0.3.96 + image 1.0.0 已經是 main 的狀態**（0.3.96 的 `appVersion` 是 1.0.0，secret 仍走 `<fullname>-env` 的 `envFrom`）。kind 實跑，從 GHCR 拉 `rpc`／`worker`／`migrate` 1.0.0：
+
+- 0.3.96 + 1.0.0（`secrets.postgresUrl`／`redisUrl`）：rpc、worker Ready，log 為 `server listening`／`worker started`、`version: 1.0.0`。1.0.0 接受舊 chart 的環境變數路徑（`APP_POSTGRES_URL`／`APP_REDIS_URL`）。
+- 舊 chart 的 ConfigMap 不含 secret key：預設的 `config:` 裡沒有 `postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`，`helm template` 的 `config.yaml` 也沒有 anchor、alias、merge key（`toYaml` 的輸出）。**但**自己在 values 的 `config:` 底下寫 `postgres.url` 等 secret key 的人，升到 1.0.0 會被 loader 拒絕啟動（`refuseSecretsInBase`），要改放 `secrets.*`（舊 chart）或 overlay（0.4.0）。
+- 0.3.96 + 1.0.0 → 0.4.0 + 1.0.0（`serviceAccount.name` 用另一個名字、overlay 用 Secret volume）：`helm upgrade --wait` 成功，migrate hook 以 1.0.0 的 `migrate` image 跑完，rpc、worker 以新的 ServiceAccount 起來且 Ready，env 帶 `APP_CONFIG_OVERLAY`，`<fullname>-env` 被刪。
+- 從上面的 0.4.0 `helm rollback` 回 0.3.96 的 revision：成功，`<fullname>-env` 與舊 ServiceAccount 重新出現，Pod Ready。
+- 用 `serviceAccount.name` 指到舊 chart 建的同名 ServiceAccount（`x-monorepo`）升級：render 階段就被 guard 擋下（上面的 `lookup`）。
+
+(c) **回到舊 chart 需要重新有 `secrets.*` 或 `existingSecret`**。用 `helm rollback` 時 Helm 以該 revision 存下來的 values 重新 render（kind 實跑：升到 0.4.0 後 `helm rollback <release> 1`，`<fullname>-env` Secret 與舊的 ServiceAccount 都重新出現，Pod 正常）；不是用 `helm rollback`、而是 `helm upgrade` 裝舊 chart 的話，要自己再給 `secrets.*` 或 `existingSecret`。
 
 ## DB 連線池容量（`postgres.max_open_conns`）
 

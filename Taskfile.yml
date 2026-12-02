@@ -384,7 +384,7 @@ tasks:
   helm-kind-up:
     run: once   # helm-kind and helm-kind-core depend on this: one cluster, built once
     deps: [helm-kind-cluster]
-    desc: 'the base of helm-kind-core: kind cluster + its own kubeconfig (helm-kind-cluster; reused if it exists), images built from the tree (rpc / worker / migrate), kind load, then deployments/helm/kind/deps.yaml (Postgres, Redis)'
+    desc: 'the base of helm-kind-core: kind cluster + its own kubeconfig (helm-kind-cluster; reused if it exists), images built from the tree (rpc / worker / migrate), kind load, then deployments/helm/kind/deps.yaml (Postgres, Redis) and overlay-fixture.yaml (the overlay Secret + ServiceAccount)'
     vars:
       CHART: deployments/helm/x-monorepo
       KIND_DIR: deployments/helm/kind
@@ -404,6 +404,8 @@ tasks:
       - '{{.DOCKER}} save -o {{.BIN_DIR}}/kind/images.tar localhost/x-monorepo/rpc:kind localhost/x-monorepo/worker:kind localhost/x-monorepo/migrate:kind'
       - '{{.KIND_RUN}} kind load image-archive --name {{.CLUSTER}} {{.BIN_DIR}}/kind/images.tar'
       - '{{.KIND_RUN}} kubectl --kubeconfig "{{.KIND_KUBECONFIG}}" -n {{.NS}} apply -f {{.KIND_DIR}}/deps.yaml >/dev/null'
+      # the overlay's Secret and the pre-created ServiceAccount (the migrate hook runs before a chart-made one exists), in NS only
+      - '{{.KIND_RUN}} kubectl --kubeconfig "{{.KIND_KUBECONFIG}}" -n {{.NS}} apply -f {{.KIND_DIR}}/overlay-fixture.yaml >/dev/null'
       - '{{.KIND_RUN}} kubectl --kubeconfig "{{.KIND_KUBECONFIG}}" -n {{.NS}} rollout status deploy/postgres deploy/redis --timeout=2m'
     preconditions:
       - sh: command -v kind >/dev/null && command -v kubectl >/dev/null && command -v helm >/dev/null && command -v jq >/dev/null

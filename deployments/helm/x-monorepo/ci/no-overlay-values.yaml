@@ -1,0 +1,6 @@
+# Profile 3: no overlay. Nothing is mounted, APP_CONFIG_OVERLAY is not set, the migrate hook is not rendered,
+# and the chart makes its own ServiceAccount. Single replica, no PDB, no prune CronJob.
+rpc:
+  replicaCount: 1
+prune:
+  enabled: false

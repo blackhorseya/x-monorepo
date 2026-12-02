@@ -1,26 +1,7 @@
 {{- $m := .Values.migrate -}}
-{{- $hookSecret := and (not .Values.secrets.existingSecret) .Values.secrets.postgresUrl -}}
-{{- $secret := ternary (printf "%s-migrate-env" (include "x-monorepo.fullname" .)) .Values.secrets.existingSecret (not (empty $hookSecret)) -}}
-{{- if and $m.enabled $secret }}
-{{- if $hookSecret }}
-# Pre-install hooks run before any regular resource exists, so the hook cannot read the
-# release's <fullname>-env Secret: this hook-scoped copy carries the URL and is deleted with the Job.
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ include "x-monorepo.fullname" . }}-migrate-env
-  labels:
-    {{- include "x-monorepo.labels" . | nindent 4 }}
-    app.kubernetes.io/component: migrate
-  annotations:
-    helm.sh/hook: pre-install,pre-upgrade
-    helm.sh/hook-weight: "-5"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-type: Opaque
-stringData:
-  APP_POSTGRES_URL: {{ .Values.secrets.postgresUrl | quote }}
----
-{{- end }}
+{{- /* Rendered only with an overlay: that file is where the Postgres URL comes from. The hook runs as the
+       pre-created ServiceAccount (validate refuses anything else when an overlay is set). */ -}}
+{{- if and $m.enabled (include "x-monorepo.overlayEnabled" .) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -44,6 +25,7 @@ spec:
         app.kubernetes.io/component: migrate
     spec:
       restartPolicy: Never
+      serviceAccountName: {{ include "x-monorepo.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -57,9 +39,13 @@ spec:
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           args: ["up"]
-          envFrom:
-            - secretRef:
-                name: {{ $secret }}
+          # Only the overlay: `migrate up` needs the Postgres URL and nothing from the base config.
+          env:
+            {{- include "x-monorepo.overlayEnv" . | nindent 12 }}
           resources:
             {{- toYaml $m.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "x-monorepo.overlayMount" . | nindent 12 }}
+      volumes:
+        {{- include "x-monorepo.overlayVolume" . | nindent 8 }}
 {{- end }}

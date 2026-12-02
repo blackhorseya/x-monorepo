@@ -5,9 +5,11 @@ image:
   registry: localhost/x-monorepo
   tag: kind
   pullPolicy: Never
-secrets:
-  postgresUrl: postgres://app:app@postgres:5432/app?sslmode=disable
-  redisUrl: redis://redis:6379/0
+# The secrets arrive as the config overlay, from the Secret and the ServiceAccount that
+# overlay-fixture.yaml creates in the namespace (kind has no CSI driver; a Secret volume stands in).
+serviceAccount: { create: false, name: x-monorepo }
+configOverlay:
+  volume: { secret: { secretName: x-monorepo-overlay } }
 config:
   http: { docs: true }
   worker: { broker: redis }
