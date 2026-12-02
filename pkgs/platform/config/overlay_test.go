@@ -319,7 +319,7 @@ func TestOverlay_ErrorsCarryNoSecretValue(t *testing.T) {
 			noSentinel(t, err)
 		})
 	}
-	t.Run("a type error after the merge names the key", func(t *testing.T) {
+	t.Run("a list value names the key", func(t *testing.T) {
 		_, _, _, err := loadWith(t, "", "auth:\n  api_keys: [x-"+sentinel+"]\n")
 		if err == nil || !strings.Contains(err.Error(), "auth.api_keys") {
 			t.Fatalf("error = %v, want it to name auth.api_keys", err)
