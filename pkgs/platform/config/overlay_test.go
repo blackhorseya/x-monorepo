@@ -36,7 +36,7 @@ func yamlFor(key, value string) string {
 
 // loadWith runs Load from an empty directory with base as $APP_CONFIG and overlay as $APP_CONFIG_OVERLAY
 // ("" = not set). It returns the files' paths so a test can look for them in an error.
-func loadWith(t *testing.T, base, overlay string, env ...string) (cfg *config.AppConfig, err error, basePath, overlayPath string) {
+func loadWith(t *testing.T, base, overlay string, env ...string) (cfg *config.AppConfig, basePath, overlayPath string, err error) {
 	t.Helper()
 	dir := chdirTemp(t)
 	for _, kv := range env { // after chdirTemp, which clears the APP_* it knows
@@ -59,12 +59,12 @@ func loadWith(t *testing.T, base, overlay string, env ...string) (cfg *config.Ap
 	}
 	cfg, err = config.Load()
 
-	return cfg, err, basePath, overlayPath
+	return cfg, basePath, overlayPath, err
 }
 
 func mustLoad(t *testing.T, base, overlay string) *config.AppConfig {
 	t.Helper()
-	cfg, err, _, _ := loadWith(t, base, overlay)
+	cfg, _, _, err := loadWith(t, base, overlay)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestLoadOrder(t *testing.T) {
 		}
 	})
 	t.Run("env beats overlay", func(t *testing.T) {
-		cfg, err, _, _ := loadWith(t, "", yamlFor("postgres.url", "postgres://overlay")+yamlFor("redis.url", "redis://overlay"), "APP_POSTGRES_URL=postgres://env")
+		cfg, _, _, err := loadWith(t, "", yamlFor("postgres.url", "postgres://overlay")+yamlFor("redis.url", "redis://overlay"), "APP_POSTGRES_URL=postgres://env")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -137,7 +137,7 @@ func TestLoadOrder(t *testing.T) {
 		}
 	})
 	t.Run("env beats base", func(t *testing.T) {
-		cfg, err, _, _ := loadWith(t, yamlFor("http.addr", `":9191"`), "", "APP_HTTP_ADDR=:7000")
+		cfg, _, _, err := loadWith(t, yamlFor("http.addr", `":9191"`), "", "APP_HTTP_ADDR=:7000")
 		if err != nil || cfg.HTTP.Addr != ":7000" {
 			t.Fatalf("http.addr = %q, %v", cfg.HTTP.Addr, err)
 		}
@@ -153,7 +153,7 @@ func TestLoadOrder(t *testing.T) {
 
 // The path every existing deployment uses: no overlay, secrets from env. Same as before.
 func TestOverlay_AbsentKeepsEnvOnlySecrets(t *testing.T) {
-	cfg, err, _, _ := loadWith(t, yamlFor("http.addr", `":9191"`), "",
+	cfg, _, _, err := loadWith(t, yamlFor("http.addr", `":9191"`), "",
 		"APP_POSTGRES_URL=postgres://env", "APP_REDIS_URL=redis://env",
 		"APP_AUTH_API_KEYS=ci=0123456789abcdefAAAA:admin", "APP_AUTH_JWT_HS256_SECRET=0123456789abcdef0123456789abcdef01")
 	if err != nil {
@@ -178,7 +178,7 @@ func TestBase_RefusesSecretKeys(t *testing.T) {
 	for _, key := range secretKeys {
 		for name, render := range variants {
 			t.Run(key+"/"+name, func(t *testing.T) {
-				_, err, basePath, _ := loadWith(t, render(key), "")
+				_, basePath, _, err := loadWith(t, render(key), "")
 				if err == nil {
 					t.Fatalf("a base file holding %s was accepted", key)
 				}
@@ -191,6 +191,14 @@ func TestBase_RefusesSecretKeys(t *testing.T) {
 			})
 		}
 	}
+	t.Run("an empty mapping in place of the value is refused too (by the decode step)", func(t *testing.T) {
+		if _, _, _, err := loadWith(t, "postgres:\n  url: {}\n", ""); err == nil {
+			t.Fatal("a base file holding postgres.url: {} was accepted")
+		}
+		if _, _, _, err := loadWith(t, "", "postgres:\n  url: {}\n"); err == nil {
+			t.Fatal("an overlay holding postgres.url: {} was accepted")
+		}
+	})
 	t.Run("the discovered ./configs/config.yaml is a base file too", func(t *testing.T) {
 		dir := chdirTemp(t)
 		if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
@@ -204,7 +212,7 @@ func TestBase_RefusesSecretKeys(t *testing.T) {
 		}
 	})
 	t.Run("every offending key is named", func(t *testing.T) {
-		_, err, _, _ := loadWith(t, yamlFor("postgres.url", "x")+yamlFor("redis.url", "y"), "")
+		_, _, _, err := loadWith(t, yamlFor("postgres.url", "x")+yamlFor("redis.url", "y"), "")
 		if err == nil || !strings.Contains(err.Error(), "postgres.url") || !strings.Contains(err.Error(), "redis.url") {
 			t.Fatalf("error = %v, want both keys", err)
 		}
@@ -262,7 +270,7 @@ func TestOverlay_StrictKeys(t *testing.T) {
 		"a null section":             "postgres:\n",
 	} {
 		t.Run("refuses "+name, func(t *testing.T) {
-			_, err, _, overlayPath := loadWith(t, "", overlay)
+			_, _, overlayPath, err := loadWith(t, "", overlay)
 			if err == nil {
 				t.Fatalf("overlay %q was accepted", overlay)
 			}
@@ -301,7 +309,7 @@ func TestOverlay_ErrorsCarryNoSecretValue(t *testing.T) {
 		"wrong type, a nested list": "auth:\n  jwt:\n    hs256_secret:\n      - x-" + sentinel + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err, _, overlayPath := loadWith(t, "", overlay)
+			_, _, overlayPath, err := loadWith(t, "", overlay)
 			if err == nil {
 				t.Fatalf("overlay %q was accepted", overlay)
 			}
@@ -312,7 +320,7 @@ func TestOverlay_ErrorsCarryNoSecretValue(t *testing.T) {
 		})
 	}
 	t.Run("a type error after the merge names the key", func(t *testing.T) {
-		_, err, _, _ := loadWith(t, "", "auth:\n  api_keys: [x-"+sentinel+"]\n")
+		_, _, _, err := loadWith(t, "", "auth:\n  api_keys: [x-"+sentinel+"]\n")
 		if err == nil || !strings.Contains(err.Error(), "auth.api_keys") {
 			t.Fatalf("error = %v, want it to name auth.api_keys", err)
 		}
@@ -320,14 +328,14 @@ func TestOverlay_ErrorsCarryNoSecretValue(t *testing.T) {
 	})
 	// The decode step after the merge is shared: a base file's own bad value is reported through it too.
 	t.Run("the shared decode error never prints a value either", func(t *testing.T) {
-		_, err, _, _ := loadWith(t, "http:\n  timeout: x-"+sentinel+"\n", yamlFor("postgres.url", "postgres://o"))
+		_, _, _, err := loadWith(t, "http:\n  timeout: x-"+sentinel+"\n", yamlFor("postgres.url", "postgres://o"))
 		if err == nil {
 			t.Fatal("a bad http.timeout was accepted")
 		}
 		noSentinel(t, err)
 	})
 	t.Run("a secret that fails validation is not printed", func(t *testing.T) {
-		_, err, _, _ := loadWith(t, "", yamlFor("auth.jwt.hs256_secret", "x-"+sentinel)+"")
+		_, _, _, err := loadWith(t, "", yamlFor("auth.jwt.hs256_secret", "x-"+sentinel)+"")
 		noSentinel(t, err)
 	})
 }

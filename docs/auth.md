@@ -166,7 +166,7 @@ service OrderService {
 
 啟動被拒時看到的是最先不通過的那一層的錯誤，後面的層不會執行。順序來自 `apps/rpc/main.go` 的 `run`：先 `config.Load`，再 `Initialize`；`Initialize`（wire 產生的 `apps/rpc/wire_gen.go`）裡 `NewOIDCAuth` 先於 `server.New`，`server.New`（`pkgs/platform/server/server.go`）依序跑第 3、4、5 層。
 
-1. **`config.Load`**：載入設定時的檢查。讀完設定檔之後先看已移除的 `auth.public`（`refuseRemoved`）：設定檔有這個 key（值是空清單、`null`、空字串也算），或 env `APP_AUTH_PUBLIC` 存在（空值也算），就拒絕。之後才檢查下面兩組 `auth.*` 項目。`auth.api_keys` 的格式、`auth.jwt.hs256_secret` 的長度、`auth.jwt.public_key` 的 PEM 解析不在這一層，在第 3 層。
+1. **`config.Load`**：載入設定時的檢查。讀完 base 設定檔之後，先看 base 有沒有寫出 secret key（`refuseSecretsInBase`，見 [config.md](config.md)），再看已移除的 `auth.public`（`refuseRemoved`）：設定檔有這個 key（值是空清單、`null`、空字串也算），或 env `APP_AUTH_PUBLIC` 存在（空值也算），就拒絕。之後才合併 `APP_CONFIG_OVERLAY` 的 overlay（`mergeOverlay`），然後檢查下面兩組 `auth.*` 項目。`auth.api_keys` 的格式、`auth.jwt.hs256_secret` 的長度、`auth.jwt.public_key` 的 PEM 解析不在這一層，在第 3 層。
    - 與 `auth.mode` 無關（`pkgs/platform/config/config.go` 的 `validate`）：`auth.mode` 必須是 `off`／`optional`／`required`；`auth.admin_role` 不得為空；`auth.resolver_timeout` 不得為負；`auth.jwt.hs256_secret` 與 `auth.jwt.public_key` 互斥。
    - 只在 `auth.oidc.enabled` 時跑（同一個檔案的 `validateOIDC`，由 `validate` 呼叫）：`issuers` 至少一筆；每個 issuer 的 `issuer` 非空、通過 https 規則、`audience` 非空、`mapping` 是合法值、不重複；`auth.jwt` 有設時，`auth.jwt.issuer` 非空且不等於任何 OIDC issuer。這些與 `auth.mode` 無關，`off` 也會跑。
 2. **`apps/rpc` 的 `NewOIDCAuth`**（`apps/rpc/app.go`）：`auth.oidc.enabled` 而沒有接 `ExternalIdentityResolver` 就拒絕，不看 `auth.mode`。template 沒接，所以這一層對 template 是必拒。`auth.oidc.enabled` 為 `false` 時這一層什麼都不檢查。
