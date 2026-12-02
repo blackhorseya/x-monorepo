@@ -395,24 +395,29 @@ func TestSource_PlainYAMLStillLoads(t *testing.T) {
 	})
 }
 
-// A key is its text in the file, not what the parser makes of it. A !!binary key decodes to the string it encodes, so
-// `!!binary cmVkaXM=` is "redis" to everything downstream of the parse, and a custom or numeric tag changes the
-// meaning of a key the same way. Only an ordinary string key is accepted, in the base file and in the overlay, and the
-// check is on the node tree, before anything is decoded.
-func TestSource_KeysAreOrdinaryStrings(t *testing.T) {
-	const keyMsg = "mapping key that is not a plain string"
+// What a file may use is a short list, not a list of things to avoid: one document; mappings, sequences and scalars;
+// no anchor; no tag written in the file (`!x`, `!!str`, `!!binary` ...); and a resolved tag among map, seq, str, int,
+// float, bool, null, timestamp. Anything else changes what a key or a value says between the file and the code that
+// reads the parsed result (a `!!binary` key becomes the string it encodes, and shadows a plain key of that name).
+// The check is on the node tree, before anything is decoded, and is the same for the base file and the overlay.
+func TestSource_OnlyPlainSyntax(t *testing.T) {
+	const beyondMsg = "uses YAML beyond plain mappings, lists and scalars"
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	s := sentinel
 	cells := []struct{ name, file string }{
 		{"a binary key that spells a section, then the plain section", "!!binary " + b64("redis") + ": {url: " + s + "}\nredis: {}\n"},
 		{"a binary flat key, then the plain flat key", "!!binary " + b64("redis.url") + ": {}\n\"redis.url\": redis://unused\n"},
-		{"a binary section with an invalid map, then the plain section", "!!binary " + b64("redis") + ": {url: {}}\nredis: {url: redis://unused}\n"},
+		{"a binary section holding an invalid map, then the plain section", "!!binary " + b64("redis") + ": {url: {}}\nredis: {url: redis://unused}\n"},
 		{"a binary key below a section", "redis:\n  !!binary " + b64("url") + ": redis://unused\n"},
-		{"a custom-tagged key", "!" + s + " redis: {url: redis://unused}\n"},
-		{"an integer key", "1: x\nlog: {level: info}\n"},
-		{"a null key", "~: x\nlog: {level: info}\n"},
+		{"an explicit !!str on a key", "!!str redis: {url: redis://unused}\n"},
+		{"an explicit !!str on a value", "redis:\n  url: !!str redis://unused\n"},
+		{"a custom tag on a key, named with the sentinel", "!" + s + " redis: {url: redis://unused}\n"},
+		{"a custom tag on a value", "redis:\n  url: !x redis://unused\n"},
+		{"an explicit !!map on a mapping", "redis: !!map {url: redis://unused}\n"},
+		{"an explicit !!seq on a list", "log: {level: info}\nx: !!seq [" + s + "]\n"},
+		{"a !!binary value", "redis:\n  url: !!binary " + b64("redis://x") + "\n"},
+		{"an explicit !!int", "redis:\n  url: !!int 5\n"},
 		{"a binary key holding the sentinel", "!!binary " + b64(s) + ": 1\nlog: {level: info}\n"},
-		{"a float key", "1.5: x\nlog: {level: info}\n"},
 	}
 	for _, c := range cells {
 		for _, where := range []string{"base", "overlay"} {
@@ -425,8 +430,8 @@ func TestSource_KeysAreOrdinaryStrings(t *testing.T) {
 				if err == nil {
 					t.Fatalf("%s file %q was accepted", where, c.file)
 				}
-				if !strings.Contains(err.Error(), keyMsg) {
-					t.Errorf("error %q does not say %q", err, keyMsg)
+				if !strings.Contains(err.Error(), beyondMsg) {
+					t.Errorf("error %q does not say %q", err, beyondMsg)
 				}
 				if path := basePath + overlayPath; !strings.Contains(err.Error(), path) {
 					t.Errorf("error %q does not name the file %s", err, path)
@@ -435,22 +440,45 @@ func TestSource_KeysAreOrdinaryStrings(t *testing.T) {
 			})
 		}
 	}
-	// An explicit !!str is still a string key, spelled with a tag.
-	t.Run("overlay: an explicit !!str key is an ordinary key", func(t *testing.T) {
-		cfg, _, _, err := loadWith(t, "", "!!str redis:\n  !!str url: redis://one\n")
-		if err != nil || cfg.Redis.URL != "redis://one" {
-			t.Fatalf("Load = %v, redis.url=%q", err, cfg.Redis.URL)
+	// Two different spellings of one key text: yaml.v3 decodes the double-quoted escape to the same string and reports a
+	// duplicate key, so the file is refused (as "not a YAML document"); either way it must be refused, every time.
+	t.Run("an escaped spelling of a key next to the plain one", func(t *testing.T) {
+		for _, file := range []string{"\"\\x72edis\": {url: " + s + "}\nredis: {}\n", "redis: {}\n\"\\x72edis\": {url: " + s + "}\n"} {
+			for _, where := range []string{"base", "overlay"} {
+				base, overlay := file, ""
+				if where == "overlay" {
+					base, overlay = "", file
+				}
+				for range 10 {
+					if _, _, _, err := loadWith(t, base, overlay); err == nil {
+						t.Fatalf("%s file %q was accepted", where, file)
+					} else {
+						noSentinel(t, err)
+					}
+				}
+			}
 		}
 	})
-	t.Run("overlay: an explicit !!str key counts toward a repeated key", func(t *testing.T) {
-		if _, _, _, err := loadWith(t, "", "redis: {url: redis://a}\n!!str redis: {url: redis://b}\n"); err == nil {
-			t.Fatal("a section spelled twice was accepted")
+	// The allowed scalar kinds are not refused for their tag: a number, a bool and a timestamp are values.
+	t.Run("overlay: a secret written as a number, a bool or a timestamp still loads", func(t *testing.T) {
+		for _, v := range []string{"123", "true", "1.5", "2026-01-01", "0x1f", `"quoted"`, "'single'", "|\n    block"} {
+			if _, _, _, err := loadWith(t, "", "redis:\n  url: "+v+"\n"); err != nil {
+				t.Errorf("redis.url: %q refused: %v", v, err)
+			}
 		}
 	})
-	// A scalar value with a tag is still a single value, and a tagged collection is judged by its shape.
-	t.Run("overlay: a !!binary value is a single value", func(t *testing.T) {
-		if _, _, _, err := loadWith(t, "", "redis:\n  url: !!binary "+b64("redis://x")+"\n"); err != nil {
-			t.Fatalf("Load: %v", err)
+	// A key that is not text still goes through the schema walk by its text: it names nothing, so it is just unknown.
+	t.Run("base: a numeric or null key is an ordinary unknown key", func(t *testing.T) {
+		for _, file := range []string{"1: x\nlog: {level: info}\n", "~: x\nlog: {level: info}\n", "1.5: x\nlog: {level: info}\n"} {
+			if _, _, _, err := loadWith(t, file, ""); err != nil {
+				t.Errorf("Load %q: %v", file, err)
+			}
+		}
+	})
+	t.Run("overlay: a numeric key is refused as an unknown key", func(t *testing.T) {
+		_, _, _, err := loadWith(t, "", "1: x\n")
+		if err == nil || !strings.Contains(err.Error(), "unrecognised") {
+			t.Fatalf("error = %v, want an unrecognised-key refusal", err)
 		}
 	})
 }
