@@ -261,11 +261,11 @@ func TestSource_ErrorIsStableAcrossRuns(t *testing.T) {
 	overlay := "redis:\n  url: {}\n\"redis.url\": [" + sentinel + "]\n\"Redis.Url\": null\n"
 	first := ""
 	for i := range 60 {
-		_, _, _, err := loadWith(t, "", overlay)
+		_, _, overlayPath, err := loadWith(t, "", overlay)
 		if err == nil {
 			t.Fatal("overlay accepted")
 		}
-		msg := strings.ReplaceAll(err.Error(), "secrets.yaml", "")
+		msg := strings.ReplaceAll(err.Error(), overlayPath, "<overlay>") // every run has its own temp dir
 		if i == 0 {
 			first = msg
 		} else if msg != first {
