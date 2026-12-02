@@ -199,7 +199,7 @@ helm install api deployments/helm/x-monorepo -n app --create-namespace \
 `overlay-values.yaml`（`configOverlay` 與預先建好的 ServiceAccount；`volume` 的內容就是一個 Kubernetes volume source）：
 
 ```yaml
-serviceAccount: { create: false, name: x-monorepo }   # 事先建好，帶雲端身分（見下）
+serviceAccount: { create: false, name: x-monorepo-app }   # 事先建好，帶雲端身分（見下）。從 0.3.x 升級時不要用 0.3.x chart 建過的 SA 名稱（預設是 `<fullname>`，release 名 x-monorepo 就是 `x-monorepo`），否則 render 會被擋
 configOverlay:
   fileName: secrets.yaml                               # 要等於 volume 提供的檔名
   volume:
