@@ -254,3 +254,23 @@ func TestSource_SeveralSpellingsOfOneKey(t *testing.T) {
 		}
 	})
 }
+
+// The same input gives the same error every time: two spellings with different bad shapes must not make the message
+// depend on which one the parser's map yields first.
+func TestSource_ErrorIsStableAcrossRuns(t *testing.T) {
+	overlay := "redis:\n  url: {}\n\"redis.url\": [" + sentinel + "]\n\"Redis.Url\": null\n"
+	first := ""
+	for i := range 60 {
+		_, _, _, err := loadWith(t, "", overlay)
+		if err == nil {
+			t.Fatal("overlay accepted")
+		}
+		msg := strings.ReplaceAll(err.Error(), "secrets.yaml", "")
+		if i == 0 {
+			first = msg
+		} else if msg != first {
+			t.Fatalf("run %d: error differs from run 0:\n%q\n%q", i, msg, first)
+		}
+		noSentinel(t, err)
+	}
+}
