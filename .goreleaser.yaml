@@ -68,6 +68,8 @@ archives:
       - README.md
       - src: configs/config.example.yaml
         dst: configs/config.example.yaml
+      - src: configs/secrets.example.yaml
+        dst: configs/secrets.example.yaml
 
 checksum:
   name_template: checksums.txt

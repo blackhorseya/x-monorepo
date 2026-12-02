@@ -222,7 +222,7 @@ func TestBase_RefusesSecretKeys(t *testing.T) {
 // The overlay holds secret keys and nothing else.
 func TestOverlay_StrictKeys(t *testing.T) {
 	t.Run("every secret key is accepted", func(t *testing.T) {
-		cfg := mustLoad(t, "", yamlFor("postgres.url", "postgres://o")+yamlFor("redis.url", "redis://o")+yamlFor("auth.api_keys", "a=0123456789abcdefAAAA")+yamlFor("auth.jwt.hs256_secret", "0123456789abcdef0123456789abcdef01"))
+		cfg := mustLoad(t, "", "postgres:\n  url: postgres://o\nredis:\n  url: redis://o\nauth:\n  api_keys: a=0123456789abcdefAAAA\n  jwt:\n    hs256_secret: 0123456789abcdef0123456789abcdef01\n")
 		if cfg.Postgres.URL != "postgres://o" || cfg.Redis.URL != "redis://o" || cfg.Auth.APIKeys != "a=0123456789abcdefAAAA" || cfg.Auth.JWT.HS256Secret != "0123456789abcdef0123456789abcdef01" {
 			t.Fatalf("overlay not applied: %+v", cfg)
 		}

@@ -1,8 +1,8 @@
 # Local infrastructure only — the apps run on the host (`task run`, `task migrate -- up`).
 #   task compose-up        # podman compose (docker compose if no podman) ... up -d
 #   task compose-down      # ... down -v   (drops the volumes)
-# configs/local.yaml (seeded from config.example.yaml) points postgres.url and otel.endpoint
-# here → task migrate -- up → task run → Grafana at http://localhost:13000 (anonymous admin),
+# configs/local.secrets.yaml (seeded from secrets.example.yaml) points postgres.url here and configs/local.yaml
+# (seeded from config.example.yaml) points otel.endpoint here → task migrate -- up → task run → Grafana at http://localhost:13000 (anonymous admin),
 # dashboard "x-monorepo / service" provisioned from ./grafana/dashboards.
 name: x-monorepo
 

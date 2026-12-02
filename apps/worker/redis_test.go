@@ -7,7 +7,7 @@ import (
 )
 
 // The default broker never touches redis.url: a URL nobody listens on must not
-// stop the worker from starting (config.example.yaml names the compose-up Redis).
+// stop the worker from starting (secrets.example.yaml names the compose-up Redis).
 func TestProvideRedis_PostgresBrokerIgnoresURL(t *testing.T) {
 	rdb, cleanup, err := ProvideRedis(
 		config.Worker{Broker: config.BrokerPostgres},

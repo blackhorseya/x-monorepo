@@ -42,9 +42,13 @@ vars:
   KIND_RUN: 'deployments/helm/kind/run.sh "{{.KIND_KUBECONFIG}}"'
   # Empty unless the value is a plain lowercase DNS-ish name: the tasks interpolate these into shell commands.
   KIND_TARGET_OK: '{{if and (regexMatch "^[a-z0-9][a-z0-9.-]*$" .CLUSTER) (regexMatch "^[a-z0-9][a-z0-9.-]*$" .NS)}}ok{{end}}'
-  # Config file `task run` / `task migrate` load (APP_CONFIG). Gitignored; seeded from
-  # configs/config.example.yaml on first use. Override: task run CONFIG=<file>
+  # Config files `task run` / `task worker` / `task poison` / `task prune` / `task migrate` load: CONFIG is the base (APP_CONFIG), CONFIG_OVERLAY
+  # the secret keys (APP_CONFIG_OVERLAY). Both gitignored; seeded from configs/config.example.yaml and configs/secrets.example.yaml
+  # on first use by `task config`. Override: task run CONFIG=<file> CONFIG_OVERLAY=<file>
   CONFIG: '{{.CONFIG | default (printf "%s/configs/local.yaml" .ROOT_DIR)}}'
+  CONFIG_OVERLAY: '{{.CONFIG_OVERLAY | default (printf "%s/configs/local.secrets.yaml" .ROOT_DIR)}}'
+  # What every task that reads a config exports, in this order: the base, then the overlay (APP_* env still beats both).
+  CONFIG_ENV: 'export APP_CONFIG={{shellQuote .CONFIG}}; export APP_CONFIG_OVERLAY={{shellQuote .CONFIG_OVERLAY}}'
 
   BUF_VERSION: v1.74.0
   PROTOC_GEN_GO_VERSION: v1.36.12
@@ -472,14 +476,14 @@ tasks:
       - scripts/release-verify.sh {{.CLI_ARGS}}
 
   run:
-    desc: 'build and run ./bin/rpc with configs/local.yaml (gitignored; seeded from the example); task run CONFIG=<file> to use another.'
+    desc: 'build and run ./bin/rpc with configs/local.yaml + configs/local.secrets.yaml (gitignored; seeded from the examples); task run CONFIG=<file> CONFIG_OVERLAY=<file> to use others.'
     deps: [build, config]
-    cmds: ['export APP_CONFIG={{shellQuote .CONFIG}}; {{.BIN_DIR}}/rpc']
+    cmds: ['{{.CONFIG_ENV}}; {{.BIN_DIR}}/rpc']
 
   worker:
-    desc: 'build and run ./bin/worker (event consumers) with configs/local.yaml; needs postgres.url'
+    desc: 'build and run ./bin/worker (event consumers) with configs/local.yaml + configs/local.secrets.yaml; needs postgres.url'
     deps: [build, config]
-    cmds: ['export APP_CONFIG={{shellQuote .CONFIG}}; {{.BIN_DIR}}/worker']
+    cmds: ['{{.CONFIG_ENV}}; {{.BIN_DIR}}/worker']
 
   poison:
     desc: 'task poison -- list|show|requeue|drop … → operate a BC''s poison table via ./bin/worker poison (task poison -- --help)'
@@ -487,7 +491,7 @@ tasks:
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: 'usage: task poison -- list [-n 50] [<bc>] | show <bc> <offset> | requeue <bc> <offset>...|all | drop <bc> <offset>...|all'
-    cmds: ['export APP_CONFIG={{shellQuote .CONFIG}}; {{.BIN_DIR}}/worker poison {{.CLI_ARGS}}']
+    cmds: ['{{.CONFIG_ENV}}; {{.BIN_DIR}}/worker poison {{.CLI_ARGS}}']
 
   prune:
     desc: 'task prune -- --older-than 720h [--dry-run] [--unconsumed] [<bc>] → delete acked outbox rows + consumed inbox rows via ./bin/worker prune'
@@ -495,7 +499,7 @@ tasks:
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: 'usage: task prune -- --older-than <duration> [--dry-run] [--unconsumed] [<bc>]   (start with --dry-run)'
-    cmds: ['export APP_CONFIG={{shellQuote .CONFIG}}; {{.BIN_DIR}}/worker prune {{.CLI_ARGS}}']
+    cmds: ['{{.CONFIG_ENV}}; {{.BIN_DIR}}/worker prune {{.CLI_ARGS}}']
 
   # ── Web (web/: pnpm + Turborepo) ────────────────────────────────────────────
 
@@ -513,20 +517,20 @@ tasks:
     cmds: [pnpm typecheck]
 
   config:
-    desc: 'create configs/local.yaml from configs/config.example.yaml if missing'
-    status: ['test -f {{shellQuote .CONFIG}}']
+    desc: 'create configs/local.yaml (from config.example.yaml) and configs/local.secrets.yaml (from secrets.example.yaml) if missing'
+    status: ['test -f {{shellQuote .CONFIG}} && test -f {{shellQuote .CONFIG_OVERLAY}}']
     cmds:
-      - cp configs/config.example.yaml {{shellQuote .CONFIG}}
-      - 'echo seeded {{shellQuote .CONFIG}} "from configs/config.example.yaml — edit it, it is gitignored"'
+      - 'test -f {{shellQuote .CONFIG}} || { cp configs/config.example.yaml {{shellQuote .CONFIG}} && echo seeded {{shellQuote .CONFIG}} "from configs/config.example.yaml — edit it, it is gitignored"; }'
+      - 'test -f {{shellQuote .CONFIG_OVERLAY}} || { cp configs/secrets.example.yaml {{shellQuote .CONFIG_OVERLAY}} && echo seeded {{shellQuote .CONFIG_OVERLAY}} "from configs/secrets.example.yaml — secret keys only, it is gitignored"; }'
 
   migrate:
-    desc: 'task migrate -- up|down|version → every BC''s migrations against postgres.url of configs/local.yaml (or CONFIG=<file> / APP_POSTGRES_URL)'
+    desc: 'task migrate -- up|down|version → every BC''s migrations against postgres.url of configs/local.secrets.yaml (or CONFIG_OVERLAY=<file> / APP_POSTGRES_URL)'
     deps: [config]
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
         msg: 'usage: task migrate -- up|down|version'
     cmds:
-      - 'export APP_CONFIG={{shellQuote .CONFIG}}; go run ./apps/migrate {{.CLI_ARGS}}'
+      - '{{.CONFIG_ENV}}; go run ./apps/migrate {{.CLI_ARGS}}'
 
   # ── Local infrastructure ────────────────────────────────────────────────────
 

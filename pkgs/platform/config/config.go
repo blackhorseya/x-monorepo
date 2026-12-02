@@ -3,24 +3,34 @@
 //
 // Sources, lowest to highest precedence:
 //  1. defaults (below)
-//  2. a YAML file: $APP_CONFIG if set (must exist; `task run`/`task migrate` point it at
+//  2. a YAML file, the base: $APP_CONFIG if set (must exist; `task run`/`task migrate` point it at
 //     the gitignored configs/local.yaml, seeded from configs/config.example.yaml), else
 //     the first of ./configs/config.yaml, ./config.yaml (optional)
-//  3. environment: APP_<SECTION>_<KEY>, e.g. APP_HTTP_ADDR, APP_POSTGRES_URL
+//  3. a YAML file, the overlay: $APP_CONFIG_OVERLAY if set (must exist and parse; one path)
+//  4. environment: APP_<SECTION>_<KEY>, e.g. APP_HTTP_ADDR, APP_POSTGRES_URL
 //
 // Every key has a default so an env var alone is enough — no file, no flags.
+//
+// Secrets and ordinary settings are kept apart by the loader. A field tagged `secret:"true"` is a
+// secret key (the tag is the only place that set is written down). The base file must not
+// contain one, and the overlay may contain nothing else; env may carry either. Both rules look at
+// which keys a file spells, so an empty or null value counts. The files are read once, at start:
+// a rotated secret takes effect when the process restarts.
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/spf13/viper"
 )
 
@@ -90,7 +100,7 @@ type Auth struct {
 	// APIKeys are static keys as "name=key[:role|role…][,name=key…]" (one
 	// string so an env var can carry it). A matching X-API-Key header makes
 	// the principal {Subject: name, Roles: roles, Method: "api_key"}.
-	APIKeys string `mapstructure:"api_keys"`
+	APIKeys string `mapstructure:"api_keys" secret:"true"`
 	// AdminRole is the role that holds the platform.admin permission, which
 	// admin.v1.AdminService declares (default DefaultAdminRole); with auth.mode
 	// off nothing is checked.
@@ -115,7 +125,7 @@ type Auth struct {
 type JWT struct {
 	Issuer      string `mapstructure:"issuer"`
 	Audience    string `mapstructure:"audience"`
-	HS256Secret string `mapstructure:"hs256_secret"`
+	HS256Secret string `mapstructure:"hs256_secret" secret:"true"`
 	PublicKey   string `mapstructure:"public_key"`
 }
 
@@ -220,7 +230,7 @@ const (
 // Postgres configures the shared connection pool. An empty URL means "no
 // database": apps fall back to in-memory repositories (local dev, tests).
 type Postgres struct {
-	URL string `mapstructure:"url"` // e.g. postgres://user:pass@host:5432/db?sslmode=disable
+	URL string `mapstructure:"url" secret:"true"` // e.g. postgres://user:pass@host:5432/db?sslmode=disable
 
 	// ExpectTarget, when set, is the host:port every connection attempt for URL
 	// must dial; NewDB refuses to connect otherwise. It catches a host= (or a
@@ -252,7 +262,7 @@ type Postgres struct {
 // (apps/worker ProvideRedis), so a URL pointing at a Redis that is not
 // running is harmless there.
 type Redis struct {
-	URL string `mapstructure:"url"` // e.g. redis://:pass@host:6379/0
+	URL string `mapstructure:"url" secret:"true"` // e.g. redis://:pass@host:6379/0
 }
 
 // OTel configures OpenTelemetry export (traces + bridged Prometheus metrics)
@@ -317,7 +327,16 @@ const EnvPrefix = "APP"
 // FileEnv names the env var that points at an explicit config file.
 const FileEnv = EnvPrefix + "_CONFIG"
 
-// Load builds AppConfig from defaults, an optional YAML file and APP_* env vars.
+// OverlayEnv names the env var that points at the overlay: one YAML file holding secret keys only
+// (a Secrets Store CSI mount in a cluster, configs/local.secrets.yaml locally).
+const OverlayEnv = EnvPrefix + "_CONFIG_OVERLAY"
+
+// Load builds AppConfig from defaults, an optional base YAML file, an optional overlay of secret keys
+// and APP_* env vars.
+//
+// No error it returns carries a configuration value from the overlay or the environment: file
+// errors, YAML errors and decode errors quote the value they stop at, so those are reported as a
+// fixed class plus a path and key names.
 func Load() (*AppConfig, error) {
 	v := viper.New()
 	setDefaults(v)
@@ -326,19 +345,187 @@ func Load() (*AppConfig, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
 
+	secrets := SecretKeys()
 	if err := readFile(v); err != nil {
+		return nil, err
+	}
+	if err := refuseSecretsInBase(v.ConfigFileUsed(), secrets); err != nil {
 		return nil, err
 	}
 	if err := refuseRemoved(v); err != nil {
 		return nil, err
 	}
+	// APP_CONFIG_OVERLAY is read through viper too, like APP_CONFIG: an empty value is not set.
+	if path := v.GetString("config_overlay"); path != "" {
+		if err := mergeOverlay(v, path, secrets); err != nil {
+			return nil, err
+		}
+	}
 
 	var cfg AppConfig
 	if err := v.Unmarshal(&cfg); err != nil {
-		return nil, fmt.Errorf("decode config: %w", err)
+		return nil, decodeError(err)
 	}
 
 	return &cfg, cfg.validate()
+}
+
+// SecretKeys is the set of dotted keys (as the YAML spells them, lower case) of the AppConfig fields
+// tagged `secret:"true"`. It is derived from the struct on every call and written nowhere else.
+func SecretKeys() map[string]bool {
+	keys := map[string]bool{}
+	var walk func(rt reflect.Type, prefix string)
+	walk = func(rt reflect.Type, prefix string) {
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("mapstructure"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			key := prefix + name
+			if f.Tag.Get("secret") == "true" {
+				keys[key] = true
+			}
+			if f.Type.Kind() == reflect.Struct {
+				walk(f.Type, key+".")
+			}
+		}
+	}
+	walk(reflect.TypeFor[AppConfig](), "")
+
+	return keys
+}
+
+// fileKeys is the leaf key set of one YAML file, read on its own: a viper that has no defaults, no env
+// and no other file, so every key it lists is a key this file spells. (The Load viper cannot answer
+// that: every secret key has a default, so its AllKeys lists them all, and after a merge no key
+// says which file it came from.) Keys are lower-cased and a dotted key spelled flat is the same key
+// as the nested one. A key whose value is null is listed; an empty mapping holds no key.
+func fileKeys(data []byte) (*viper.Viper, []string, error) {
+	f := viper.New()
+	f.SetConfigType("yaml")
+	if err := f.ReadConfig(bytes.NewReader(data)); err != nil {
+		return nil, nil, err //nolint:wrapcheck // the callers decide what may be said about it
+	}
+	keys := f.AllKeys()
+	slices.Sort(keys)
+
+	return f, keys, nil
+}
+
+// refuseSecretsInBase fails when the base file spells a secret key, whatever the value, empty and null included.
+// path "" is no file. The parse error of the base file itself is reported as it always was, with its text.
+func refuseSecretsInBase(path string, secrets map[string]bool) error {
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	_, keys, err := fileKeys(data)
+	if err != nil {
+		return fmt.Errorf("read config file %s: %w", path, err)
+	}
+	var found []string
+	for _, k := range keys {
+		if secrets[k] {
+			found = append(found, k)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("%s sets secret key(s) %s: a secret does not belong in the base config file. Move them to the overlay file "+
+		"named by %s (locally configs/local.secrets.yaml, seeded from configs/secrets.example.yaml by `task config`), or set the "+
+		"APP_<SECTION>_<KEY> env var",
+		path, strings.Join(found, ", "), OverlayEnv)
+}
+
+// mergeOverlay reads the overlay and merges it over what v holds. The overlay holds secret keys and nothing
+// else; its errors name the file, a class and key names, never a value or the text of a parser's error.
+func mergeOverlay(v *viper.Viper, path string, secrets map[string]bool) error {
+	prefix := OverlayEnv + "=" + path + ": "
+	data, err := os.ReadFile(path) // follows symlinks: a Secrets Store CSI mount is a symlink chain
+	if err != nil {
+		class := "cannot be read"
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			class = "does not exist"
+		case errors.Is(err, os.ErrPermission):
+			class = "is not readable (permission denied)"
+		}
+
+		return errors.New(prefix + "the file " + class)
+	}
+	f, keys, err := fileKeys(data)
+	if err != nil {
+		return errors.New(prefix + "not a YAML mapping (the parser's message is withheld: it quotes values)")
+	}
+	allowed := make([]string, 0, len(secrets))
+	for k := range secrets {
+		allowed = append(allowed, k)
+	}
+	slices.Sort(allowed)
+	var stray, empty, shape []string
+	for _, k := range keys {
+		switch val := f.Get(k); {
+		case !secrets[k]:
+			stray = append(stray, k)
+		case val == nil:
+			empty = append(empty, k)
+		case reflect.ValueOf(val).Kind() == reflect.Map || reflect.ValueOf(val).Kind() == reflect.Slice:
+			shape = append(shape, k)
+		}
+	}
+	switch {
+	case len(stray) > 0:
+		return fmt.Errorf("%sonly secret keys may be set here, not: %s (secret keys: %s)", prefix, strings.Join(stray, ", "), strings.Join(allowed, ", "))
+	case len(empty) > 0:
+		return fmt.Errorf("%skey(s) %s are null: give a value, or leave the key out", prefix, strings.Join(empty, ", "))
+	case len(shape) > 0:
+		return fmt.Errorf("%skey(s) %s must be a single value, not a list or a mapping", prefix, strings.Join(shape, ", "))
+	}
+	if err := v.MergeConfig(bytes.NewReader(data)); err != nil {
+		return errors.New(prefix + "cannot be merged (the parser's message is withheld: it quotes values)")
+	}
+
+	return nil
+}
+
+// decodeError reports a failed decode by the keys it failed on. The decoder's text quotes the value
+// that did not fit, and a value can be a secret from the overlay or from env, so none of it is passed on.
+func decodeError(err error) error {
+	keys := decodeKeys(err)
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	if len(keys) == 0 {
+		return errors.New("decode config: failed (the decoder's message is withheld: it quotes values)")
+	}
+
+	return fmt.Errorf("decode config: wrong type or format for %s (the decoder's message is withheld: it quotes values)", strings.Join(keys, ", "))
+}
+
+// decodeKeys is the field names of the innermost decode errors in err, which mapstructure joins.
+func decodeKeys(err error) []string {
+	var keys []string
+	if joined, ok := err.(interface{ Unwrap() []error }); ok { //nolint:errorlint // a joined error is walked, not matched
+		for _, e := range joined.Unwrap() {
+			keys = append(keys, decodeKeys(e)...)
+		}
+
+		return keys
+	}
+	var de *mapstructure.DecodeError
+	if !errors.As(err, &de) {
+		return nil
+	}
+	if inner := decodeKeys(de.Unwrap()); len(inner) > 0 {
+		return inner
+	}
+
+	return []string{de.Name()}
 }
 
 // removedAuthPublic is a key that no longer exists. viper drops a key nothing

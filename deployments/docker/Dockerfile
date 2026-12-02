@@ -8,5 +8,6 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 ARG TARGETPLATFORM
 ARG APP
 COPY $TARGETPLATFORM/$APP /app
-# Config: APP_* env or mount a YAML and set APP_CONFIG=/etc/x-monorepo/config.yaml.
+# Config: APP_* env, or mount a YAML and set APP_CONFIG=/etc/x-monorepo/config.yaml; secret keys (postgres.url ...) never go in that file:
+# env, or a second YAML mounted and named by APP_CONFIG_OVERLAY.
 ENTRYPOINT ["/app"]

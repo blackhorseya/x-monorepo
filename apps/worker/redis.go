@@ -8,7 +8,7 @@ import (
 )
 
 // ProvideRedis is the worker's Redis client: connected (and pinged) only when
-// worker.broker is redis, nil otherwise. redis.url is in config.example.yaml
+// worker.broker is redis, nil otherwise. redis.url is in secrets.example.yaml
 // for `task compose-up`; a worker on the default broker must not fail to start
 // because that Redis is not running (CI has none).
 func ProvideRedis(worker config.Worker, cfg config.Redis) (goredis.UniversalClient, func(), error) {

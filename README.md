@@ -33,9 +33,9 @@ task new-bc -- <name> [--events]   # 新增 BC：產生 pkgs/<name>、protos/<na
 task gen wire       # protos → pkgs/*/contract、DI graph → apps/*/wire_gen.go
 task lint test      # 分層與 BC 邊界由 archtest 強制（`go test`）
 task compose-up     # 本機 Postgres + otel-lgtm（Grafana http://localhost:13000）
-task migrate -- up  # 跑每個 BC 的 migrations（service 啟動時不會自己跑）；第一次會把 config.example.yaml 複製成 configs/local.yaml（gitignored）
-task run            # ./bin/rpc 讀 configs/local.yaml：Connect + gRPC + gRPC-Web 同一個 port、text log、/api/docs 開
-                    # 不想接 DB：把 local.yaml 的 postgres.url 清空（= in-memory repository）
+task migrate -- up  # 跑每個 BC 的 migrations（service 啟動時不會自己跑）；第一次會把 config.example.yaml / secrets.example.yaml 複製成 configs/local.yaml / configs/local.secrets.yaml（gitignored）
+task run            # ./bin/rpc 讀 configs/local.yaml + configs/local.secrets.yaml（APP_CONFIG_OVERLAY）：Connect + gRPC + gRPC-Web 同一個 port、text log、/api/docs 開
+                    # 不想接 DB：把 local.secrets.yaml 的 postgres.url 刪掉（= in-memory repository）
 
 # admin.v1 的 RPC 要 platform.admin 權限，即 auth.admin_role 角色（auth 關著就直接打）；沒接 DB 會回 `admin.no_database`
 curl -X POST localhost:8080/api/admin.v1.AdminService/ListPoison \
@@ -77,7 +77,8 @@ curl -X POST localhost:8080/api/admin.v1.AdminService/ListPoison \
 ├── deployments/docker/            # docker-compose.yaml：本機 infra（Postgres），app 不進容器；goreleaser 用的 Dockerfile
 ├── deployments/helm/x-monorepo/   # Helm chart：rpc / worker Deployment、migrate hook Job、prune CronJob（task helm-check）
 ├── deployments/helm/kind/         # task helm-kind：kind cluster 真裝 chart（拋棄式 Postgres / Redis + smoke.sh）
-├── configs/config.example.yaml    # `task migrate` 第一次會複製成 configs/local.yaml（gitignored）
+├── configs/config.example.yaml    # `task config` 第一次會複製成 configs/local.yaml（gitignored；不含 secret key）
+├── configs/secrets.example.yaml   # 同上，複製成 configs/local.secrets.yaml（APP_CONFIG_OVERLAY；只放 secret key）
 ├── scripts/                       # CI、gate、release 用的 shell / jq 腳本（docs/ci.md、docs/release.md）
 ├── tools/
 │   ├── newbc/                     # `task new-bc` 的產生器與樣板（docs/workflow.md）
@@ -296,7 +297,7 @@ BC 用 `contract/v1/openapi.go` embed 它；`apps/rpc` 的 `NewDocs` 收集各 B
 spec 裡的 `servers` 是相對的 `/api`（任何 host 都對），但 serve 出去的 yaml 會把它改寫成 request 的絕對 origin（`X-Forwarded-Proto` / Host）：
 Scalar 的 Send request 用 `new URL(server + path)`，相對 server 會噴「The URL seems to be invalid」；順便讓檔案直接匯入 Postman / Bruno 就能打。
 admin 與每個 BC 的 `openapi.base.yaml` 都宣告 `securitySchemes`（`apiKey` = `X-API-Key`、`bearer` = JWT），所以 Scalar 右上 **Auth** 可以選一種填進去
-（`auth.mode: required` 時填 `configs/local.yaml` 的 `auth.api_keys` 那把 key）；`auth.mode: off` 時填不填都一樣。前端不需要它 —— `web/packages/proto`
+（`auth.mode: required` 時填 `configs/local.secrets.yaml` 的 `auth.api_keys` 那把 key；`auth.mode` 在 `local.yaml`）；`auth.mode: off` 時填不填都一樣。前端不需要它 —— `web/packages/proto`
 直接從 proto 生 connect-es client。
 
 ## Web：`web/packages/proto`

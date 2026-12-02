@@ -249,11 +249,12 @@ touch_file deployments/docker/docker-compose.yaml; touch_file deployments/docker
 commit "docs: nothing shipped"
 eq_of "docs / chart / tests / CI are not releasable" "" in_repo scripts/releasable.sh
 touch_file pkgs/example/domain/thing/thing.go; touch_file deployments/docker/Dockerfile.rpc
-touch_file configs/config.example.yaml; touch_file .goreleaser.yaml
+touch_file configs/config.example.yaml; touch_file configs/secrets.example.yaml; touch_file .goreleaser.yaml
 commit "feat: shipped"
 eq_of "shipped files are releasable" \
   ".goreleaser.yaml
 configs/config.example.yaml
+configs/secrets.example.yaml
 deployments/docker/Dockerfile.rpc
 pkgs/example/domain/thing/thing.go" \
   in_repo scripts/releasable.sh

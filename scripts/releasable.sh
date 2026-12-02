@@ -9,8 +9,8 @@
 # Everything is releasable unless excluded here. Excluded = changes no shipped artifact:
 # docs, CI / hook / lint / task configuration, tests and test-only helpers, web/ (the TS client
 # packages; no image or archive carries them), the Helm chart (not published anywhere), the kind / compose
-# dev environments. The Dockerfiles, configs/config.example.yaml (packed into the
-# archives) and .goreleaser.yaml stay releasable.
+# dev environments. The Dockerfiles, configs/config.example.yaml and configs/secrets.example.yaml (packed
+# into the archives) and .goreleaser.yaml stay releasable.
 # README.md / LICENSE are packed too, but a stale copy there is acceptable.
 # Pathspec `*` crosses `/`, so `*.md` is any depth.
 set -euo pipefail

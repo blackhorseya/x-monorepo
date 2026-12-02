@@ -76,7 +76,7 @@ func newRootCmd(load func() (*config.AppConfig, error)) *cobra.Command {
 				return err
 			}
 			if cfg.Postgres.URL == "" {
-				return errors.New("postgres.url is required (APP_POSTGRES_URL or configs/local.yaml)")
+				return errors.New("postgres.url is required (APP_POSTGRES_URL, or the file APP_CONFIG_OVERLAY names: configs/local.secrets.yaml)")
 			}
 			return fn(cmd.Context(), cfg.Postgres)
 		}
