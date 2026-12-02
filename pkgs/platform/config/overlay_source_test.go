@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/blackhorseya/x-monorepo/pkgs/platform/config"
 )
 
 // Review findings on the first version: the source rules are about which keys a file spells and what
@@ -48,13 +50,19 @@ func TestSource_ShapeMatrix(t *testing.T) {
 						if where == "overlay" {
 							base, overlay = "", file
 						}
-						_, _, _, err := loadWith(t, base, overlay, env...)
+						cfg, _, _, err := loadWith(t, base, overlay, env...)
 						if where == "overlay" && sh.overlayAccept {
-							if err != nil && !withEnv { // a bare key may still fail its own validation; only a source refusal is wrong
-								if strings.Contains(err.Error(), "APP_CONFIG_OVERLAY=") {
-									t.Fatalf("a scalar in the overlay was refused at the source check: %v", err)
-								}
+							if err != nil {
+								t.Fatalf("a scalar in the overlay must load (env=%v): %v", withEnv, err)
 							}
+							want := "x-" + sentinel // the file's value; env, when it is set, wins
+							if withEnv {
+								_, want, _ = strings.Cut(envFor[key], "=")
+							}
+							if got := secretValue(cfg, key); got != want {
+								t.Fatalf("%s = %q, want %q (env=%v)", key, got, want, withEnv)
+							}
+
 							return
 						}
 						if err == nil {
@@ -188,4 +196,57 @@ func TestExamples_NoDatabaseEdit(t *testing.T) {
 	if _, _, _, err := loadWith(t, "", "postgres:\nredis:\n  url: redis://x\n"); err == nil {
 		t.Fatal("a bare postgres: (a null section) was accepted")
 	}
+}
+
+func secretValue(cfg *config.AppConfig, key string) string {
+	switch key {
+	case "postgres.url":
+		return cfg.Postgres.URL
+	case "redis.url":
+		return cfg.Redis.URL
+	case "auth.api_keys":
+		return cfg.Auth.APIKeys
+	case "auth.jwt.hs256_secret":
+		return cfg.Auth.JWT.HS256Secret
+	}
+
+	return ""
+}
+
+// One secret key spelled twice (nested and flat, or in two cases) is refused whatever the two nodes hold, every time:
+// the answer must not depend on the order a map happens to be walked in, and a later valid spelling must not hide an
+// invalid earlier one.
+func TestSource_SeveralSpellingsOfOneKey(t *testing.T) {
+	for name, overlay := range map[string]string{
+		"nested empty mapping, then flat scalar":            "redis:\n  url: {}\n\"redis.url\": redis://unused\n",
+		"nested mapping, then flat scalar":                  "redis:\n  url: {k: " + sentinel + "}\n\"redis.url\": redis://unused\n",
+		"flat null, then nested scalar":                     "\"redis.url\": null\nredis:\n  url: redis://unused\n",
+		"flat list, then nested scalar":                     "\"redis.url\": [" + sentinel + "]\nredis:\n  url: redis://unused\n",
+		"a node below the key, then a scalar":               "\"redis.url.x\": " + sentinel + "\nredis:\n  url: redis://unused\n",
+		"two cases, mapping and scalar":                     "Redis:\n  URL: {}\nredis:\n  url: redis://unused\n",
+		"two valid scalars":                                 "redis:\n  url: redis://one\n\"redis.url\": redis://two\n",
+		"nested scalar and a differently cased flat scalar": "redis:\n  url: redis://one\n\"REDIS.URL\": redis://two\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for i := range 40 { // Go randomises map iteration: one run proves nothing
+				for _, env := range [][]string{nil, {"APP_REDIS_URL=redis://env"}} {
+					_, _, _, err := loadWith(t, "", overlay, env...)
+					if err == nil {
+						t.Fatalf("run %d (env=%v): overlay %q was accepted", i, env, overlay)
+					}
+					if !strings.Contains(err.Error(), "redis.url") {
+						t.Fatalf("run %d: error %q does not name redis.url", i, err)
+					}
+					noSentinel(t, err)
+				}
+			}
+		})
+	}
+	t.Run("the same in the base file", func(t *testing.T) {
+		for range 20 {
+			if _, _, _, err := loadWith(t, "redis:\n  url: {}\n\"redis.url\": redis://unused\n", ""); err == nil {
+				t.Fatal("base accepted")
+			}
+		}
+	})
 }
