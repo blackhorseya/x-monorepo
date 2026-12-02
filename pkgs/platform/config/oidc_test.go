@@ -11,12 +11,26 @@ import (
 
 func loadYAML(t *testing.T, yaml string) (*config.AppConfig, error) {
 	t.Helper()
+
+	return loadYAMLWithSecrets(t, yaml, "")
+}
+
+// loadYAMLWithSecrets is loadYAML plus an overlay file: the secret keys (auth.jwt.hs256_secret ...) cannot be in the base.
+func loadYAMLWithSecrets(t *testing.T, yaml, secrets string) (*config.AppConfig, error) {
+	t.Helper()
 	dir := chdirTemp(t)
 	if err := os.MkdirAll(filepath.Join(dir, "configs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "configs", "config.yaml"), []byte(yaml), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if secrets != "" {
+		path := filepath.Join(dir, "secrets.yaml")
+		if err := os.WriteFile(path, []byte(secrets), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("APP_CONFIG_OVERLAY", path)
 	}
 
 	return config.Load()
@@ -94,18 +108,19 @@ func TestOIDCConfig_Rejected(t *testing.T) {
 // wildcard legacy verifier overlaps the OIDC trust boundary.
 func TestOIDCConfig_LegacyJWTIssuerPin(t *testing.T) {
 	oidc := "  oidc:\n    enabled: true\n    issuers:\n      - {issuer: https://idp.example.com, audience: a}\n"
+	const hs = "auth:\n  jwt:\n    hs256_secret: \"0123456789abcdef0123456789abcdef\"\n" // a secret key: overlay only
 	for name, tc := range map[string]struct {
-		yaml    string
-		wantErr string
+		base, secrets string
+		wantErr       string
 	}{
-		"legacy public key without issuer":   {"auth:\n  jwt:\n    public_key: \"pem\"\n" + oidc, "auth.jwt.issuer"},
-		"legacy secret without issuer":       {"auth:\n  jwt:\n    hs256_secret: \"0123456789abcdef0123456789abcdef\"\n" + oidc, "auth.jwt.issuer"},
-		"legacy issuer equals oidc issuer":   {"auth:\n  jwt:\n    hs256_secret: \"0123456789abcdef0123456789abcdef\"\n    issuer: https://idp.example.com\n" + oidc, "auth.jwt.issuer"},
-		"legacy issuer pinned and different": {"auth:\n  jwt:\n    hs256_secret: \"0123456789abcdef0123456789abcdef\"\n    issuer: https://legacy.example.com\n" + oidc, ""},
-		"no legacy verifier":                 {"auth:\n" + oidc, ""},
+		"legacy public key without issuer":   {"auth:\n  jwt:\n    public_key: \"pem\"\n" + oidc, "", "auth.jwt.issuer"},
+		"legacy secret without issuer":       {"auth:\n" + oidc, hs, "auth.jwt.issuer"},
+		"legacy issuer equals oidc issuer":   {"auth:\n  jwt:\n    issuer: https://idp.example.com\n" + oidc, hs, "auth.jwt.issuer"},
+		"legacy issuer pinned and different": {"auth:\n  jwt:\n    issuer: https://legacy.example.com\n" + oidc, hs, ""},
+		"no legacy verifier":                 {"auth:\n" + oidc, "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := loadYAML(t, tc.yaml)
+			_, err := loadYAMLWithSecrets(t, tc.base, tc.secrets)
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Fatalf("unexpected error: %v", err)
@@ -116,7 +131,7 @@ func TestOIDCConfig_LegacyJWTIssuerPin(t *testing.T) {
 	}
 
 	// The same legacy config without OIDC is untouched (enabled=false changes nothing).
-	if _, err := loadYAML(t, "auth:\n  jwt:\n    hs256_secret: \"0123456789abcdef0123456789abcdef\"\n"); err != nil {
+	if _, err := loadYAMLWithSecrets(t, "auth:\n  mode: \"off\"\n", hs); err != nil {
 		t.Fatalf("legacy jwt without issuer must still load while oidc is off: %v", err)
 	}
 }
