@@ -1,0 +1,21 @@
+# What a deployer provides before installing the chart with a config overlay: the ServiceAccount every
+# workload runs as, and the volume source holding the overlay file. In production the volume is a Secrets
+# Store CSI volume (docs/operations.md); kind has no CSI driver and no cloud identity, so a Secret stands
+# in for it. That part of the setup — CSI authenticating as the ServiceAccount — is NOT exercised here.
+# Applied by `task helm-kind-up` into its own namespace; the names match kind/values.yaml.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: x-monorepo
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: x-monorepo-overlay
+type: Opaque
+stringData:
+  secrets.yaml: |
+    postgres:
+      url: postgres://app:app@postgres:5432/app?sslmode=disable
+    redis:
+      url: redis://redis:6379/0

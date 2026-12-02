@@ -1,7 +1,7 @@
 # Postgres + Redis for a kind / minikube smoke install of the chart. NOT a production
 # database: no volume (emptyDir), no auth beyond app/app, one replica. The chart itself has no
-# dependency on these — production gets a managed Postgres / Redis and passes URLs in
-# `secrets.*` — this file only exists so `task helm-kind` can install, migrate and consume
+# dependency on these — production gets a managed Postgres / Redis and mounts the URLs as the
+# config overlay (`configOverlay`) — this file only exists so `task helm-kind` can install, migrate and consume
 # for real. Service names match deployments/helm/kind/values.yaml.
 apiVersion: v1
 kind: Service
