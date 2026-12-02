@@ -19,12 +19,13 @@ overlay 只在環境變數 `APP_CONFIG_OVERLAY` 有值時讀（只看這個 env�
   這個判斷只看檔案本身，在 env 合併之前完成，所以 env 帶了合法值也救不了這種 base。`APP_CONFIG` 指定的檔與自動找到的 `./configs/config.yaml`、`./config.yaml` 都算 base。錯誤訊息點名 key 與檔案，並指向 overlay。
 - **overlay 只准 secret key，而且值必須是單一值**：非 secret 的已知 key（例如 `http.addr`）、打錯或不存在的 key（例如 `postgres.uri`）都拒絕啟動；secret key 的值是 `null`、mapping 或清單也拒絕（同樣在 env 合併之前、只看檔案）。
   同一個 key（正規化後相同的 schema 路徑）在 overlay 裡被寫超過一次也拒絕：巢狀與扁平並用（`redis: {url: …}` 加 `"redis.url": …`）、大小寫變體、同一個 section 寫兩次、扁平 key 穿過另一個也有寫的 section，即使每次的值都是合法的單一值。判定只看每個路徑出現的次數，與檔案內容被走訪的順序無關，錯誤訊息只寫 schema 路徑。
-  空檔視為沒有 secret；只留 `postgres:` 這種 null 區塊不算空，會被拒絕。base 的行為不變：未知 key 照舊被忽略。
+  空檔視為沒有 secret；只留 `postgres:` 這種 null 區塊不算空，會被拒絕。base 對一般 key 的寬鬆不變（未知 key 照舊被忽略），但 base 和 overlay 一樣只接受單純 YAML（下一條）。
+- **base 與 overlay 都只接受單純 YAML**：只能有一個 document（空檔與只有註解的檔照舊視為空；開頭一個 `---` 的單一 document 可以；結尾多一個 `---` 就是第二個 document），而且不准 anchor（`&x`，即使沒被引用）、alias（`*x`）、merge key（沒加引號的 `<<`）。YAML parser 會先套用 merge 與 alias、而且只讀第一個 document，之後看到的已經不是檔案寫的內容，所以這些在 parser 層、走訪 key 之前就直接拒絕；加引號的 `"<<"` 只是一般字串 key，照一般 key 處理。錯誤只寫固定類別（「uses a YAML anchor, alias or merge key」「holds more than one YAML document」）與檔案路徑，不印 anchor 名稱。
 - **env 不變**：`APP_*` 仍是最高優先，secret key 也可以只靠 env 帶入（沒設 `APP_CONFIG_OVERLAY` 的部署與測試照舊）。
 - **判斷「key 在不在」用各檔獨立解析**（不含 defaults、env、其他檔，直接對 schema 走訪）：secret key 都有 default，合併後的 key 集合一定列出它們，而且 env 能蓋掉形狀不對的節點。
 - **錯誤不帶檔案裡的字串**：overlay 的讀檔、YAML、形狀錯誤，以及合併後共用的 decode 錯誤，只由 schema 常數（已知的 key 路徑）、形狀類別與數量組成；檔案裡出現的名稱（包括 secret 欄位底下不合法 mapping 的 key）不認得就只報「N 個不認得的 key」與它所在的 schema 路徑，不印名稱。parser 與 decoder 的原始訊息不轉出。base 檔本身的讀檔與 YAML 解析錯誤維持原樣。
 - **只在啟動時讀一次**：沒有 hot reload，secret 輪替後重啟 process 才生效。讀檔會 follow symlink（Secrets Store CSI 的 `..data` 結構）。
-- **不相容**：base 檔含 secret key 的部署（本機舊的 `local.yaml`、不經 chart 的部署）升級後會被拒絕；把那些 key 搬到 overlay，或改用 env。
+- **不相容**：base 檔含 secret key 的部署（本機舊的 `local.yaml`、不經 chart 的部署）升級後會被拒絕；把那些 key 搬到 overlay，或改用 env。base 檔用了 anchor、alias、merge key，或含多個 YAML document 的部署（repo 內的範本與 chart 產生的 ConfigMap 都沒有）升級後也會被拒絕；改寫成沒有這些語法的單一 document。
 
 `configs/` 裡：
 

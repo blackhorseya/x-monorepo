@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -104,25 +105,73 @@ func (sc *scan) repeated() map[string]bool {
 	return out
 }
 
+// The classes a file can be refused in before its keys are looked at. They are constants: the parser's own message
+// quotes the text it stops at, and an anchor's name is a string from the file too.
+var (
+	errNotYAML   = errors.New("not a YAML document (the parser's message is withheld: it quotes values)")
+	errNotMap    = errors.New("not a YAML mapping")
+	errMultiDoc  = errors.New("holds more than one YAML document")
+	errYAMLAlias = errors.New("uses a YAML anchor, alias or merge key")
+)
+
 // scanFile reads one file on its own (no defaults, no env, no other file) and walks it against the schema.
-// Keys are lower-cased; a dotted key spelled flat is the same node as the nested spelling. The error is a
-// class only: the parsers quote the text they stop at.
+//
+// The file has to be plain YAML: one document, and no anchor, alias or merge key. The parser applies a merge and
+// resolves an alias before the result can be looked at, and it reads only the first document, so a check made on the
+// parsed result would be a check of something other than what the file says. Both are refused here, on the node tree
+// and before any key is looked at; after that the parsed value is exactly what the file spells.
+//
+// Keys are lower-cased; a dotted key spelled flat is the same node as the nested spelling. The error is one of the
+// classes above.
 func scanFile(data []byte) (*scan, error) {
-	var root any
-	if err := yaml.Unmarshal(data, &root); err != nil {
-		return nil, errors.New("not a YAML document")
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return newScan(), nil // an empty file, or only comments
+		}
+
+		return nil, errNotYAML
 	}
-	sc := &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}, ends: map[string]int{}, passes: map[string]int{}}
+	var next yaml.Node
+	switch err := dec.Decode(&next); {
+	case err == nil:
+		return nil, errMultiDoc
+	case !errors.Is(err, io.EOF):
+		return nil, errNotYAML
+	}
+	if usesAliasing(&doc) {
+		return nil, errYAMLAlias
+	}
+	var root any
+	if err := doc.Decode(&root); err != nil {
+		return nil, errNotYAML
+	}
+	sc := newScan()
 	if root == nil {
-		return sc, nil // an empty file
+		return sc, nil
 	}
 	pairs, ok := mapPairs(root)
 	if !ok {
-		return nil, errors.New("not a YAML mapping")
+		return nil, errNotMap
 	}
 	sc.walk(schema(), "", pairs)
 
 	return sc, nil
+}
+
+func newScan() *scan {
+	return &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}, ends: map[string]int{}, passes: map[string]int{}}
+}
+
+// usesAliasing reports an anchor, an alias or a merge key anywhere in the tree. A quoted "<<" is the string "<<" (tag
+// !!str) and not a merge key; an unquoted one, or anything tagged !!merge, is.
+func usesAliasing(n *yaml.Node) bool {
+	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
+		return true
+	}
+
+	return slices.ContainsFunc(n.Content, usesAliasing)
 }
 
 type pair struct{ key, val any }
@@ -273,7 +322,7 @@ func mergeOverlay(v *viper.Viper, path string) error {
 	}
 	sc, err := scanFile(data)
 	if err != nil {
-		return errors.New(prefix + err.Error() + " (the parser's message is withheld: it quotes values)")
+		return errors.New(prefix + err.Error())
 	}
 	var problems []string
 	if known := sortedKeys(sc.known); len(known) > 0 {
