@@ -5,6 +5,7 @@ package config_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,7 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 			opens.Add(1) // counted as soon as the reader is there, before it has read anything
 			_, _ = f.WriteString(c)
 			_ = f.Close()
+			awaitReaderGone(path)
 		}
 	}()
 	var once sync.Once
@@ -61,6 +63,21 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 		release()
 
 		return n
+	}
+}
+
+// awaitReaderGone returns once nobody has the pipe open for reading. Without it the writer would open the pipe again
+// before the reader that just got its contents had seen the end of them, and that reader would go on into the next
+// contents. A pipe with no reader refuses a non-blocking open for writing (ENXIO), which is how it is told.
+func awaitReaderGone(path string) {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return // ENXIO: no reader (or the pipe is gone)
+		}
+		_ = f.Close()
+		runtime.Gosched()
 	}
 }
 
