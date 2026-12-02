@@ -157,7 +157,7 @@ port 只有 interface；adapter 持有 `usecasex.UseCase[I,O]`，不持有 `*use
 ## Config
 
 `platform/config.Load()`：defaults → base YAML（`$APP_CONFIG`，否則 `./configs/config.yaml`）→ overlay YAML（`$APP_CONFIG_OVERLAY`，一個檔）→ `APP_*` env，由低到高。
-secret key（`AppConfig` 欄位上的 `secret:"true"` tag：`postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`）**不得出現在 base**（key 出現就拒絕，空值與 null 也算），overlay **只准** secret key；env 兩種都可以帶。base 與 overlay 都只接受單純 YAML（一個 document，不准 anchor／alias／merge key）。overlay 的錯誤訊息不帶檔案裡的字串。啟動時讀一次，輪替後重啟。
+secret key（`AppConfig` 欄位上的 `secret:"true"` tag：`postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`）**不得出現在 base**（key 出現就拒絕，空值與 null 也算），overlay **只准** secret key；env 兩種都可以帶。base 與 overlay 都只接受單純 YAML（白名單：一個 document；mapping／list／scalar；沒有 anchor；原文不寫 tag；解析後型別限 map／seq／str／int／float／bool／null／timestamp）。overlay 的錯誤訊息不帶檔案裡的字串。啟動時讀一次，輪替後重啟。
 `configs/local.yaml`、`configs/local.secrets.yaml` gitignored，`task config`（`task run` / `task migrate` 等會先跑）第一次從 `config.example.yaml`、`secrets.example.yaml` 複製。
 注意：viper 忽略空 env，`APP_POSTGRES_URL=` 清不掉 key，要「不接 DB」請把 local.secrets.yaml 的整個 `postgres:` 區塊刪掉（只刪 `url` 那行會留下 null 的 `postgres:`，overlay 會拒絕）。完整 key 表見 `docs/config.md`。
 `auth.*`（mode / api_keys / jwt）見 `docs/config.md`。

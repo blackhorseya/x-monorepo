@@ -281,7 +281,7 @@ func TestSource_ErrorIsStableAcrossRuns(t *testing.T) {
 // result is not a check of what the file says. These cells run from Load(), for the base and for the overlay.
 func TestSource_PlainYAMLOnly(t *testing.T) {
 	const (
-		anchorMsg = "anchor, alias or merge key"
+		anchorMsg = "beyond plain mappings, lists and scalars"
 		docMsg    = "more than one YAML document"
 	)
 	s := sentinel
@@ -461,10 +461,18 @@ func TestSource_OnlyPlainSyntax(t *testing.T) {
 	})
 	// The allowed scalar kinds are not refused for their tag: a number, a bool and a timestamp are values.
 	t.Run("overlay: a secret written as a number, a bool or a timestamp still loads", func(t *testing.T) {
-		for _, v := range []string{"123", "true", "1.5", "2026-01-01", "0x1f", `"quoted"`, "'single'", "|\n    block"} {
+		for _, v := range []string{"123", "true", "1.5", "0x1f", `"quoted"`, "'single'", "|\n    block"} {
 			if _, _, _, err := loadWith(t, "", "redis:\n  url: "+v+"\n"); err != nil {
 				t.Errorf("redis.url: %q refused: %v", v, err)
 			}
+		}
+	})
+	// An unquoted timestamp is a legal scalar for the parser but not a string for the decoder: refused by the shared decode
+	// step, which names the key and not the value.
+	t.Run("overlay: an unquoted timestamp for a string field is refused by the decode step", func(t *testing.T) {
+		_, _, _, err := loadWith(t, "", "redis:\n  url: 2026-01-01\n")
+		if err == nil || !strings.Contains(err.Error(), "decode config") || !strings.Contains(err.Error(), "redis.url") || strings.Contains(err.Error(), "2026") {
+			t.Fatalf("error = %v, want a decode refusal naming redis.url and no value", err)
 		}
 	})
 	// A key that is not text still goes through the schema walk by its text: it names nothing, so it is just unknown.

@@ -108,10 +108,10 @@ func (sc *scan) repeated() map[string]bool {
 // The classes a file can be refused in before its keys are looked at. They are constants: the parser's own message
 // quotes the text it stops at, and an anchor's name is a string from the file too.
 var (
-	errNotYAML   = errors.New("not a YAML document (the parser's message is withheld: it quotes values)")
-	errNotMap    = errors.New("not a YAML mapping")
-	errMultiDoc  = errors.New("holds more than one YAML document")
-	errYAMLAlias = errors.New("uses a YAML anchor, alias or merge key")
+	errNotYAML    = errors.New("not a YAML document (the parser's message is withheld: it quotes values)")
+	errNotMap     = errors.New("not a YAML mapping")
+	errMultiDoc   = errors.New("holds more than one YAML document")
+	errYAMLBeyond = errors.New("uses YAML beyond plain mappings, lists and scalars")
 )
 
 // scanFile reads one file on its own (no defaults, no env, no other file) and walks it against the schema.
@@ -140,18 +140,24 @@ func scanFile(data []byte) (*scan, error) {
 	case !errors.Is(err, io.EOF):
 		return nil, errNotYAML
 	}
-	if usesAliasing(&doc) {
-		return nil, errYAMLAlias
+	if !plainOnly(&doc, true) {
+		return nil, errYAMLBeyond
 	}
-	var root any
-	if err := doc.Decode(&root); err != nil {
+	// Validity only (a duplicate key, a value the parser rejects): what is walked below is the node tree, never the
+	// decoded value, because decoding changes what a key says (a !!binary key becomes the string it encodes).
+	var check any
+	if err := doc.Decode(&check); err != nil {
 		return nil, errNotYAML
 	}
 	sc := newScan()
-	if root == nil {
+	if len(doc.Content) != 1 {
 		return sc, nil
 	}
-	pairs, ok := mapPairs(root)
+	root := doc.Content[0]
+	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
+		return sc, nil // a document with nothing in it
+	}
+	pairs, ok := nodePairs(root)
 	if !ok {
 		return nil, errNotMap
 	}
@@ -164,62 +170,75 @@ func newScan() *scan {
 	return &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}, ends: map[string]int{}, passes: map[string]int{}}
 }
 
-// usesAliasing reports an anchor, an alias or a merge key anywhere in the tree. A quoted "<<" is the string "<<" (tag
-// !!str) and not a merge key; an unquoted one, or anything tagged !!merge, is.
-func usesAliasing(n *yaml.Node) bool {
-	if n.Anchor != "" || n.Kind == yaml.AliasNode || n.Tag == "!!merge" {
-		return true
-	}
-
-	return slices.ContainsFunc(n.Content, usesAliasing)
+// allowedTags is every tag a node may resolve to. Anything else (!!binary, !!merge, a custom tag ...) is a syntax whose
+// parsed value is not the text in the file.
+var allowedTags = map[string]bool{
+	"!!map": true, "!!seq": true, "!!str": true, "!!int": true, "!!float": true,
+	"!!bool": true, "!!null": true, "!!timestamp": true,
 }
 
-type pair struct{ key, val any }
-
-// mapPairs is the entries of a YAML mapping, whatever the key type.
-func mapPairs(v any) ([]pair, bool) {
-	switch m := v.(type) {
-	case map[string]any:
-		out := make([]pair, 0, len(m))
-		for k, val := range m {
-			out = append(out, pair{k, val})
+// plainOnly is the allow-list a file has to satisfy, node by node: a document (the root only), a mapping, a sequence
+// or a scalar; no anchor; no tag written in the file (`!x`, `!!str`, `!!binary` ...); a resolved tag in allowedTags.
+// An alias node is not one of the allowed kinds, and a merge key resolves to !!merge, so neither needs a rule of its own.
+func plainOnly(n *yaml.Node, root bool) bool {
+	switch n.Kind {
+	case yaml.DocumentNode:
+		if !root {
+			return false
 		}
-
-		return out, true
-	case map[any]any:
-		out := make([]pair, 0, len(m))
-		for k, val := range m {
-			out = append(out, pair{k, val})
-		}
-
-		return out, true
+	case yaml.MappingNode, yaml.SequenceNode, yaml.ScalarNode:
+	default:
+		return false
+	}
+	if n.Anchor != "" || n.Style&yaml.TaggedStyle != 0 {
+		return false
+	}
+	if n.Kind != yaml.DocumentNode && !allowedTags[n.Tag] {
+		return false
 	}
 
-	return nil, false
+	return !slices.ContainsFunc(n.Content, func(c *yaml.Node) bool { return !plainOnly(c, false) })
 }
 
-func shapeOf(v any) shape {
-	if v == nil {
-		return shapeNull
+// nodePair is one entry of a YAML mapping, as nodes.
+type nodePair struct{ key, val *yaml.Node }
+
+// nodePairs is the entries of a mapping node.
+func nodePairs(n *yaml.Node) ([]nodePair, bool) {
+	if n.Kind != yaml.MappingNode {
+		return nil, false
 	}
-	if _, ok := mapPairs(v); ok {
+	out := make([]nodePair, 0, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		out = append(out, nodePair{n.Content[i], n.Content[i+1]})
+	}
+
+	return out, true
+}
+
+func shapeOf(n *yaml.Node) shape {
+	switch n.Kind {
+	case yaml.MappingNode:
 		return shapeMap
-	}
-	if _, ok := v.([]any); ok {
+	case yaml.SequenceNode:
 		return shapeList
+	case yaml.ScalarNode:
+		if n.Tag == "!!null" {
+			return shapeNull
+		}
 	}
 
 	return shapeScalar
 }
 
-func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []pair) {
+func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []nodePair) {
 	for _, e := range entries {
-		raw, ok := e.key.(string)
-		if !ok {
-			sc.unknown[prefix]++
+		if e.key.Kind != yaml.ScalarNode {
+			sc.unknown[prefix]++ // a key that is a list or a mapping names nothing
 
 			continue
 		}
+		raw := e.key.Value // the text in the file; the whitelist has kept it from being a tagged or encoded form
 		cur := prefix
 		skip := false
 		segs := strings.Split(strings.ToLower(raw), ".")
@@ -257,7 +276,7 @@ func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []pair)
 				sc.secrets[cur] = shapeOf(e.val)
 			}
 		case n.section:
-			if sub, isMap := mapPairs(e.val); isMap {
+			if sub, isMap := nodePairs(e.val); isMap {
 				sc.walk(nodes, cur, sub)
 			} else {
 				sc.known[cur] = true // null or a scalar where a section belongs
