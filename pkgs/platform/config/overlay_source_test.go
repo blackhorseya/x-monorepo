@@ -218,14 +218,18 @@ func secretValue(cfg *config.AppConfig, key string) string {
 // invalid earlier one.
 func TestSource_SeveralSpellingsOfOneKey(t *testing.T) {
 	for name, overlay := range map[string]string{
-		"nested empty mapping, then flat scalar":            "redis:\n  url: {}\n\"redis.url\": redis://unused\n",
-		"nested mapping, then flat scalar":                  "redis:\n  url: {k: " + sentinel + "}\n\"redis.url\": redis://unused\n",
-		"flat null, then nested scalar":                     "\"redis.url\": null\nredis:\n  url: redis://unused\n",
-		"flat list, then nested scalar":                     "\"redis.url\": [" + sentinel + "]\nredis:\n  url: redis://unused\n",
-		"a node below the key, then a scalar":               "\"redis.url.x\": " + sentinel + "\nredis:\n  url: redis://unused\n",
-		"two cases, mapping and scalar":                     "Redis:\n  URL: {}\nredis:\n  url: redis://unused\n",
-		"two valid scalars":                                 "redis:\n  url: redis://one\n\"redis.url\": redis://two\n",
-		"nested scalar and a differently cased flat scalar": "redis:\n  url: redis://one\n\"REDIS.URL\": redis://two\n",
+		"nested empty mapping, then flat scalar":                 "redis:\n  url: {}\n\"redis.url\": redis://unused\n",
+		"nested mapping, then flat scalar":                       "redis:\n  url: {k: " + sentinel + "}\n\"redis.url\": redis://unused\n",
+		"flat null, then nested scalar":                          "\"redis.url\": null\nredis:\n  url: redis://unused\n",
+		"flat list, then nested scalar":                          "\"redis.url\": [" + sentinel + "]\nredis:\n  url: redis://unused\n",
+		"a node below the key, then a scalar":                    "\"redis.url.x\": " + sentinel + "\nredis:\n  url: redis://unused\n",
+		"two cases, mapping and scalar":                          "Redis:\n  URL: {}\nredis:\n  url: redis://unused\n",
+		"two valid scalars":                                      "redis:\n  url: redis://one\n\"redis.url\": redis://two\n",
+		"nested scalar and a differently cased flat scalar":      "redis:\n  url: redis://one\n\"REDIS.URL\": redis://two\n",
+		"a flat key through a section that is also spelled":      "redis: {}\n\"redis.url\": redis://unused\n",
+		"a section spelled twice, only one holding the key":      "Redis: {}\nredis:\n  url: redis://unused\n",
+		"a section spelled twice, each holding a different leaf": "Auth:\n  api_keys: ops=0123456789abcdefAAAA\nauth:\n  jwt:\n    hs256_secret: 0123456789abcdef0123456789abcdef01\n",
+		"a nested section spelled twice below the same parent":   "auth:\n  JWT:\n    hs256_secret: 0123456789abcdef0123456789abcdef01\n  jwt: {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			for i := range 40 { // Go randomises map iteration: one run proves nothing
@@ -234,8 +238,8 @@ func TestSource_SeveralSpellingsOfOneKey(t *testing.T) {
 					if err == nil {
 						t.Fatalf("run %d (env=%v): overlay %q was accepted", i, env, overlay)
 					}
-					if !strings.Contains(err.Error(), "redis.url") {
-						t.Fatalf("run %d: error %q does not name redis.url", i, err)
+					if !strings.Contains(err.Error(), "spelled more than once") && !strings.Contains(err.Error(), "redis.url") {
+						t.Fatalf("run %d: error %q names neither redis.url nor a duplicate spelling", i, err)
 					}
 					noSentinel(t, err)
 				}
