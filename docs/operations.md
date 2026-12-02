@@ -322,7 +322,15 @@ prune CronJob 每次排程起一個新 Pod、migrate hook 每次 `helm upgrade` 
 | rpc，`broker: postgres`（chart 預設） | **起得來、readiness 回 200**（`/api/readyz` 回 `{}`），但沒有 Postgres 連線：`apps/rpc/app.go:73`「nil db = in-memory repositories, nothing to probe」，所以資料不落地、readiness 也不會報警 |
 | rpc，`broker: redis` | 和 worker 一樣退出：`worker.broker is redis but redis.url is empty` |
 
-(b) **chart 與 image 一起退**：`helm rollback <release> <revision>`（回到 0.3.95 或更早的 revision）。第一個支援 overlay 的**已發布** image 版本：**未發布**（chart 0.4.0 的 `appVersion` 仍是 0.73.1，那是 overlay 之前的版本）。在有發布之前，不要把 chart 0.4.0 搭到任何已發布的 image 上。
+(b) **chart 與 image 一起退**：`helm rollback <release> <revision>`（回到 0.3.95 或更早的 revision）。第一個支援 overlay 的**已發布** image 是 **1.0.0**：tag `v1.0.0` 的原始碼裡，`pkgs/platform/config/config.go:331` 定義 `OverlayEnv = EnvPrefix + "_CONFIG_OVERLAY"`，`config.go:353` 的 `refuseSecretsInBase` 在 base 檔含 secret key 時拒絕，`secrets.go:324` 的 `mergeOverlay` 讀 overlay；`apps/migrate/main.go:79` 的錯誤訊息也提到 `APP_CONFIG_OVERLAY`。1.0.0 以前的 image（含 chart 0.3.95 的 appVersion 0.73.1）不認得 overlay，不要搭 chart 0.4.0。
+
+**chart 0.3.96 + image 1.0.0 已經是 main 的狀態**（0.3.96 的 `appVersion` 是 1.0.0，secret 仍走 `<release>-env` 的 `envFrom`）。kind 實跑，從 GHCR 拉 `rpc`／`worker`／`migrate` 1.0.0：
+
+- 0.3.96 + 1.0.0（`secrets.postgresUrl`／`redisUrl`）：rpc、worker Ready，log 為 `server listening`／`worker started`、`version: 1.0.0`。1.0.0 接受舊 chart 的環境變數路徑（`APP_POSTGRES_URL`／`APP_REDIS_URL`）。
+- 舊 chart 的 ConfigMap 不含 secret key：預設的 `config:` 裡沒有 `postgres.url`、`redis.url`、`auth.api_keys`、`auth.jwt.hs256_secret`，`helm template` 的 `config.yaml` 也沒有 anchor、alias、merge key（`toYaml` 的輸出）。**但**自己在 values 的 `config:` 底下寫 `postgres.url` 等 secret key 的人，升到 1.0.0 會被 loader 拒絕啟動（`refuseSecretsInBase`），要改放 `secrets.*`（舊 chart）或 overlay（0.4.0）。
+- 0.3.96 + 1.0.0 → 0.4.0 + 1.0.0（`serviceAccount.name` 用另一個名字、overlay 用 Secret volume）：`helm upgrade --wait` 成功，migrate hook 以 1.0.0 的 `migrate` image 跑完，rpc、worker 以新的 ServiceAccount 起來且 Ready，env 帶 `APP_CONFIG_OVERLAY`，`<release>-env` 被刪。
+- 從上面的 0.4.0 `helm rollback` 回 0.3.96 的 revision：成功，`<release>-env` 與舊 ServiceAccount 重新出現，Pod Ready。
+- 用 `serviceAccount.name` 指到舊 chart 建的同名 ServiceAccount（`x-monorepo`）升級：render 階段就被 guard 擋下（上面的 `lookup`）。
 
 (c) **回到舊 chart 需要重新有 `secrets.*` 或 `existingSecret`**。用 `helm rollback` 時 Helm 以該 revision 存下來的 values 重新 render（kind 實跑：升到 0.4.0 後 `helm rollback <release> 1`，`<release>-env` Secret 與舊的 ServiceAccount 都重新出現，Pod 正常）；不是用 `helm rollback`、而是 `helm upgrade` 裝舊 chart 的話，要自己再給 `secrets.*` 或 `existingSecret`。
 
