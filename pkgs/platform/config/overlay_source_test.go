@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -390,6 +391,66 @@ func TestSource_PlainYAMLStillLoads(t *testing.T) {
 		_, _, _, err := loadWith(t, "", "\"<<\": {b: 2}\n")
 		if err == nil || strings.Contains(err.Error(), "merge") || !strings.Contains(err.Error(), "unrecognised") {
 			t.Fatalf("error = %v, want an unrecognised-key refusal", err)
+		}
+	})
+}
+
+// A key is its text in the file, not what the parser makes of it. A !!binary key decodes to the string it encodes, so
+// `!!binary cmVkaXM=` is "redis" to everything downstream of the parse, and a custom or numeric tag changes the
+// meaning of a key the same way. Only an ordinary string key is accepted, in the base file and in the overlay, and the
+// check is on the node tree, before anything is decoded.
+func TestSource_KeysAreOrdinaryStrings(t *testing.T) {
+	const keyMsg = "mapping key that is not a plain string"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	s := sentinel
+	cells := []struct{ name, file string }{
+		{"a binary key that spells a section, then the plain section", "!!binary " + b64("redis") + ": {url: " + s + "}\nredis: {}\n"},
+		{"a binary flat key, then the plain flat key", "!!binary " + b64("redis.url") + ": {}\n\"redis.url\": redis://unused\n"},
+		{"a binary section with an invalid map, then the plain section", "!!binary " + b64("redis") + ": {url: {}}\nredis: {url: redis://unused}\n"},
+		{"a binary key below a section", "redis:\n  !!binary " + b64("url") + ": redis://unused\n"},
+		{"a custom-tagged key", "!" + s + " redis: {url: redis://unused}\n"},
+		{"an integer key", "1: x\nlog: {level: info}\n"},
+		{"a null key", "~: x\nlog: {level: info}\n"},
+		{"a binary key holding the sentinel", "!!binary " + b64(s) + ": 1\nlog: {level: info}\n"},
+		{"a float key", "1.5: x\nlog: {level: info}\n"},
+	}
+	for _, c := range cells {
+		for _, where := range []string{"base", "overlay"} {
+			t.Run(where+"/"+c.name, func(t *testing.T) {
+				base, overlay := c.file, ""
+				if where == "overlay" {
+					base, overlay = "", c.file
+				}
+				_, basePath, overlayPath, err := loadWith(t, base, overlay)
+				if err == nil {
+					t.Fatalf("%s file %q was accepted", where, c.file)
+				}
+				if !strings.Contains(err.Error(), keyMsg) {
+					t.Errorf("error %q does not say %q", err, keyMsg)
+				}
+				if path := basePath + overlayPath; !strings.Contains(err.Error(), path) {
+					t.Errorf("error %q does not name the file %s", err, path)
+				}
+				noSentinel(t, err)
+			})
+		}
+	}
+	// An explicit !!str is still a string key, spelled with a tag.
+	t.Run("overlay: an explicit !!str key is an ordinary key", func(t *testing.T) {
+		cfg, _, _, err := loadWith(t, "", "!!str redis:\n  !!str url: redis://one\n")
+		if err != nil || cfg.Redis.URL != "redis://one" {
+			t.Fatalf("Load = %v, redis.url=%q", err, cfg.Redis.URL)
+		}
+	})
+	t.Run("overlay: an explicit !!str key counts toward a repeated key", func(t *testing.T) {
+		if _, _, _, err := loadWith(t, "", "redis: {url: redis://a}\n!!str redis: {url: redis://b}\n"); err == nil {
+			t.Fatal("a section spelled twice was accepted")
+		}
+	})
+	// A scalar value with a tag is still a single value, and a tagged collection is judged by its shape.
+	t.Run("overlay: a !!binary value is a single value", func(t *testing.T) {
+		if _, _, _, err := loadWith(t, "", "redis:\n  url: !!binary "+b64("redis://x")+"\n"); err != nil {
+			t.Fatalf("Load: %v", err)
 		}
 	})
 }
