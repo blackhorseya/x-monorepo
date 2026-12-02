@@ -79,9 +79,29 @@ const (
 
 // scan is what one file spells, against the schema.
 type scan struct {
-	secrets map[string]shape // secret key → shape of the node found there (any node at all counts)
+	secrets map[string]shape // secret key → shape of the node found there (any node at all counts); shapeTwice when spelled more than once
 	known   map[string]bool  // known keys that are not secret (a section holding a scalar, a null section included)
 	unknown map[string]int   // schema path (or "" = top level) → how many unrecognised keys sit under it
+
+	// Occurrences, counted per canonical schema path, so that the answer depends on what the file spells and never on the
+	// order its mapping is walked in: ends[p] is how many entries finish at p (a nested key, a flat key, either case);
+	// passes[p] is how many flat keys run through p on their way to a deeper path.
+	ends   map[string]int
+	passes map[string]int
+}
+
+// repeated is the schema paths the file spells more than once: two entries finishing there, or one finishing there while
+// a flat key also runs through it ("redis: {}" next to "redis.url": x). Which spelling a later step would see is not
+// defined for such a path, so none of them is used.
+func (sc *scan) repeated() map[string]bool {
+	out := map[string]bool{}
+	for p, n := range sc.ends {
+		if n >= 2 || (n >= 1 && sc.passes[p] >= 1) {
+			out[p] = true
+		}
+	}
+
+	return out
 }
 
 // scanFile reads one file on its own (no defaults, no env, no other file) and walks it against the schema.
@@ -92,7 +112,7 @@ func scanFile(data []byte) (*scan, error) {
 	if err := yaml.Unmarshal(data, &root); err != nil {
 		return nil, errors.New("not a YAML document")
 	}
-	sc := &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}}
+	sc := &scan{secrets: map[string]shape{}, known: map[string]bool{}, unknown: map[string]int{}, ends: map[string]int{}, passes: map[string]int{}}
 	if root == nil {
 		return sc, nil // an empty file
 	}
@@ -153,9 +173,11 @@ func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []pair)
 		}
 		cur := prefix
 		skip := false
-		for _, seg := range strings.Split(strings.ToLower(raw), ".") {
+		segs := strings.Split(strings.ToLower(raw), ".")
+		for i, seg := range segs {
 			if nodes[cur].secret { // a node spelled under a secret key: a mapping where a value belongs
 				sc.secrets[cur] = shapeMap
+				sc.passes[cur]++
 				skip = true
 
 				break
@@ -171,14 +193,20 @@ func (sc *scan) walk(nodes map[string]schemaNode, prefix string, entries []pair)
 				break
 			}
 			cur = next
+			if i < len(segs)-1 {
+				sc.passes[cur]++
+			}
 		}
 		if skip {
 			continue
 		}
+		sc.ends[cur]++
 		n := nodes[cur]
 		switch {
 		case n.secret:
-			sc.secrets[cur] = shapeOf(e.val)
+			if _, seen := sc.secrets[cur]; !seen { // a second spelling is refused through repeated(), whatever it holds
+				sc.secrets[cur] = shapeOf(e.val)
+			}
 		case n.section:
 			if sub, isMap := mapPairs(e.val); isMap {
 				sc.walk(nodes, cur, sub)
@@ -264,9 +292,13 @@ func mergeOverlay(v *viper.Viper, path string) error {
 		}
 		problems = append(problems, strconv.Itoa(total)+" unrecognised key(s) under "+strings.Join(where, ", ")+" (names withheld)")
 	}
+	if rep := sortedKeys(sc.repeated()); len(rep) > 0 {
+		problems = append(problems, "spelled more than once: "+strings.Join(rep, ", "))
+	}
+	repeated := sc.repeated()
 	var bad []string
 	for _, k := range sortedKeys(sc.secrets) {
-		if sc.secrets[k] != shapeScalar {
+		if sc.secrets[k] != shapeScalar && !repeated[k] { // a repeated key is reported as repeated only: its shape depends on which spelling came first
 			bad = append(bad, k+" is "+string(sc.secrets[k]))
 		}
 	}

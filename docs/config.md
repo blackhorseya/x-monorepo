@@ -18,6 +18,7 @@ overlay 只在環境變數 `APP_CONFIG_OVERLAY` 有值時讀（只看這個 env�
 - **base 檔不得出現 secret key**：把檔案對著 schema 走一遍，只要 secret key 的路徑上有節點就拒絕，不看值也不看形狀：字串、空字串、`null`、空 mapping、非空 mapping、清單都算；大小寫變體（`Postgres: {Url: …}`）與扁平寫法（`"postgres.url": …`）視為同一個節點。
   這個判斷只看檔案本身，在 env 合併之前完成，所以 env 帶了合法值也救不了這種 base。`APP_CONFIG` 指定的檔與自動找到的 `./configs/config.yaml`、`./config.yaml` 都算 base。錯誤訊息點名 key 與檔案，並指向 overlay。
 - **overlay 只准 secret key，而且值必須是單一值**：非 secret 的已知 key（例如 `http.addr`）、打錯或不存在的 key（例如 `postgres.uri`）都拒絕啟動；secret key 的值是 `null`、mapping 或清單也拒絕（同樣在 env 合併之前、只看檔案）。
+  同一個 key（正規化後相同的 schema 路徑）在 overlay 裡被寫超過一次也拒絕：巢狀與扁平並用（`redis: {url: …}` 加 `"redis.url": …`）、大小寫變體、同一個 section 寫兩次、扁平 key 穿過另一個也有寫的 section，即使每次的值都是合法的單一值。判定只看每個路徑出現的次數，與檔案內容被走訪的順序無關，錯誤訊息只寫 schema 路徑。
   空檔視為沒有 secret；只留 `postgres:` 這種 null 區塊不算空，會被拒絕。base 的行為不變：未知 key 照舊被忽略。
 - **env 不變**：`APP_*` 仍是最高優先，secret key 也可以只靠 env 帶入（沒設 `APP_CONFIG_OVERLAY` 的部署與測試照舊）。
 - **判斷「key 在不在」用各檔獨立解析**（不含 defaults、env、其他檔，直接對 schema 走訪）：secret key 都有 default，合併後的 key 集合一定列出它們，而且 env 能蓋掉形狀不對的節點。
