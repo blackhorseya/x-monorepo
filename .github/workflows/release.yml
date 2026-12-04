@@ -143,7 +143,7 @@ jobs:
       # no floating v4 tag exists: @v4 fails to resolve. cosign-release is pinned above the
       # installer's default (v3.0.6): sign-blob there fails the whole release on Rekor's 409 "equivalent
       # entry already exists" (v0.36.0 attempt 1, #195); v3.1.4's sigstore-go fetches that entry instead
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.4
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
@@ -216,7 +216,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # same pin and cosign-release as build above and ci.yml's release-snapshot (rekor-canary.yml reads it from here)
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: v3.1.4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
