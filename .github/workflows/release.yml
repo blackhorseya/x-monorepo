@@ -98,7 +98,7 @@ jobs:
         if: steps.gate.outputs.release == 'true'
         id: draft
         with:
-          publish: false   # labels are labeler.yml's job (autolabeler action, pull_request_target)
+          publish: false   # labels are labeler.yml's job (autolabeler action, pull_request)
           commitish: ${{ github.event.workflow_run.head_sha || github.sha }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
