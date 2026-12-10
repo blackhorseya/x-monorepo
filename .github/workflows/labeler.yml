@@ -4,11 +4,17 @@ name: labeler
 # via release-drafter's autolabeler (rules in .github/release-drafter.yml; `sync-labels`
 # there drops a configured label that stopped matching, e.g. after a title edit). Display only:
 # release.yml's prepare job files PRs by title (`when.conventional`), never by label.
-# pull_request_target: runs with the base repo's token on forks too, no checkout, no PR code runs.
+# Runs on pull_request (#639): GitHub now blocks pull_request_target on public repositories by
+# default. No checkout step, so no PR code runs.
+# pull_request gives Dependabot-triggered runs and fork PRs a read-only GITHUB_TOKEN, so adding
+# a label would fail there; the job-level `if:` skips both instead (a skipped check does not
+# block scripts/merge-ready.sh, a failed one would). The Dependabot test is on `github.actor`,
+# who triggered the run, not the PR author: a person's push or title edit on a Dependabot PR
+# still runs the job.
 # v7 split the autolabeler into its own action; the drafter action no longer labels
 # (and has no disable-* inputs — running it here would try to create a release).
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 
 permissions:
@@ -16,6 +22,7 @@ permissions:
 
 jobs:
   label:
+    if: github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5 # p90 6s (last 11 days)
     permissions:
