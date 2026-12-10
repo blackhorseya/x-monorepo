@@ -8,7 +8,9 @@ name: labeler
 # default. No checkout step, so no PR code runs.
 # pull_request gives Dependabot-triggered runs and fork PRs a read-only GITHUB_TOKEN, so adding
 # a label would fail there; the job-level `if:` skips both instead (a skipped check does not
-# block scripts/merge-ready.sh, a failed one would).
+# block scripts/merge-ready.sh, a failed one would). The Dependabot test is on `github.actor`,
+# who triggered the run, not the PR author: a person's push or title edit on a Dependabot PR
+# still runs the job.
 # v7 split the autolabeler into its own action; the drafter action no longer labels
 # (and has no disable-* inputs — running it here would try to create a release).
 on:
