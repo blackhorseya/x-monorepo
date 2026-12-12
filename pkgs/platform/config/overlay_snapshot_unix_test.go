@@ -24,9 +24,8 @@ import (
 // later open the next one. After each open the writer swaps a fresh pipe in at the path before it writes and closes the
 // pipe it was opened on, so the next open of the path is made on the fresh pipe.
 //
-// Seen on macOS, rarely (once recorded in some hundreds of thousands of rounds of
-// TestSnapshot_EveryOpenGetsItsOwnContents): the first read got the second content. Not seen in 150000 rounds on Linux.
-// The cause is not known.
+// Seen on macOS, rarely: the first read got the second content. Not seen in 150000 rounds on Linux. The cause is not
+// known.
 
 const sentinelKey = "snapshot-key-do-not-print"
 
@@ -139,9 +138,9 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 // passed. It is given the name of the pipe that has just been replaced at the path, never the path itself: a pipe with no
 // reader refuses a non-blocking open for writing (ENXIO), which is how it is told, but an open like that on the path can
 // pair with the next reader of the path and hand it an empty file. A reader that opens the path after the rename does not
-// reach the retired pipe. The repeated opens matter on macOS for another reason: without them a reader was seen to stay
-// in read after the writer had written and closed, and with them that was not seen again. Stop ends the wait; release
-// may be holding this very pipe open.
+// reach the retired pipe. On macOS, a version of this helper without this wait was seen to leave a reader in read after
+// the writer had written and closed; that was not seen in the runs of this version. Stop ends the wait; release may be
+// holding this very pipe open.
 func awaitReaderGone(retired string, stop *atomic.Bool) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && !stop.Load() {
@@ -312,8 +311,8 @@ func readBounded(t *testing.T, path, what string) string {
 // readTimeout is how long readBounded waits for one read.
 const readTimeout = 5 * time.Second
 
-// repeatReads is how many times TestSnapshot_EveryOpenGetsItsOwnContents runs its two reads. The helper does not depend on
-// chance to keep two reads apart; the number only decides how often a helper that does shows it.
+// repeatReads is how many times TestSnapshot_EveryOpenGetsItsOwnContents runs its two reads. The number only decides how
+// readily a faulty helper shows itself.
 const repeatReads = 50
 
 // Two opens of one path are two reads: the first gets the first content, the second gets the second, and both are
