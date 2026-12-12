@@ -192,3 +192,19 @@ func TestSnapshot_OverlayIsReadOnce(t *testing.T) {
 		}
 	})
 }
+
+// A pipe nobody ever opens for reading must not hold the test up: serve's release lets the writer go and returns, with
+// no open counted.
+func TestSnapshot_ReleaseWithoutReader(t *testing.T) {
+	opened := serve(t, filepath.Join(t.TempDir(), "p"), "one\n", "two\n")
+	got := make(chan int, 1)
+	go func() { got <- opened() }()
+	select {
+	case n := <-got:
+		if n != 0 {
+			t.Errorf("the pipe was opened %d times with no reader, want 0", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("release did not return within 5s with no reader: the writer is still waiting to open the pipe")
+	}
+}
