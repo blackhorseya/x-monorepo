@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,5 +229,58 @@ func TestSnapshot_ReleaseWithoutReader(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("release did not return within 5s with no reader: the writer is still waiting to open the pipe")
+	}
+}
+
+// readBounded reads path the way a loader that opens it again would, and gives up after readTimeout so that a reader
+// stuck on a pipe fails in the assertion that asked for it, not at the package timeout.
+func readBounded(t *testing.T, path, what string) string {
+	t.Helper()
+	type result struct {
+		data []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		data, err := os.ReadFile(path)
+		ch <- result{data, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatalf("%s: read %s: %v", what, filepath.Base(path), r.err)
+		}
+
+		return string(r.data)
+	case <-time.After(readTimeout):
+		t.Fatalf("%s: read %s did not return within %s", what, filepath.Base(path), readTimeout)
+
+		return ""
+	}
+}
+
+// readTimeout is how long readBounded waits for one read.
+const readTimeout = 5 * time.Second
+
+// repeatReads is how many times TestSnapshot_EveryOpenGetsItsOwnContents runs its two reads. The helper does not depend on
+// chance to keep two reads apart; the number only decides how often a helper that does shows it.
+const repeatReads = 50
+
+// Two opens of one path are two reads: the first gets the first content, the second gets the second, and both are
+// counted. Every round has a path of its own.
+func TestSnapshot_EveryOpenGetsItsOwnContents(t *testing.T) {
+	dir := t.TempDir()
+	for round := range repeatReads {
+		p := filepath.Join(dir, "p"+strconv.Itoa(round))
+		opened := serve(t, p, "first\n", "second\n")
+		if got := readBounded(t, p, "round "+strconv.Itoa(round)+", first read"); got != "first\n" {
+			t.Fatalf("round %d: first read = %q, want %q", round, got, "first\n")
+		}
+		if got := readBounded(t, p, "round "+strconv.Itoa(round)+", second read"); got != "second\n" {
+			t.Fatalf("round %d: second read = %q, want %q", round, got, "second\n")
+		}
+		if n := opened(); n != 2 {
+			t.Fatalf("round %d: the pipe was opened %d times, want 2", round, n)
+		}
 	}
 }
