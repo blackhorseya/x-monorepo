@@ -3,6 +3,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,7 +21,12 @@ import (
 // A file the loader checks is the file it loads: each file is read once, and the check and the load work on the same
 // bytes. A named pipe serves its contents one open at a time, so a path that is opened twice reads two different files,
 // the way a path replaced between two opens does, without leaning on timing. The first open gets the first content, every
-// later open the second.
+// later open the next one. After each open the writer swaps a fresh pipe in at the path before it writes and closes the
+// pipe it was opened on, so the next open of the path is made on the fresh pipe.
+//
+// Seen on macOS, rarely (once recorded in some hundreds of thousands of rounds of
+// TestSnapshot_EveryOpenGetsItsOwnContents): the first read got the second content. Not seen in 150000 rounds on Linux.
+// The cause is not known.
 
 const sentinelKey = "snapshot-key-do-not-print"
 
@@ -28,21 +34,35 @@ const sentinelKey = "snapshot-key-do-not-print"
 const releaseTimeout = 10 * time.Second
 
 // serve makes a named pipe at path and answers its opens in order: contents[0] to the first, contents[1] to the next, and
-// so on. The function it returns reports how many opens a reader made, and then stops the writer and waits for it to
-// exit; call it after Load. Opens made by release itself are not counted.
+// so on. After each open, and before it sends anything, the writer makes a new pipe and renames it over path; it then
+// writes to and closes the pipe it was opened on, and then waits (awaitReaderGone) until the reader of that pipe has let
+// go of it. The function it returns reports how many opens a reader made, and then stops the writer and waits for it to
+// exit; call it after Load. Opens made by release itself are not counted. If the writer cannot link, make or swap in a
+// pipe the function fails the test with the error.
 func serve(t *testing.T, path string, contents ...string) func() int {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("no named pipes here: %v", err)
 	}
+	// The next pipe is made beside path under a name no config search looks for (config.<ext>, config), and is renamed
+	// over path, which is atomic: path always names a pipe. The pipe that is being replaced gets a second name, retired,
+	// before the rename, so the writer can still reach it by name once path no longer leads to it.
+	next := filepath.Join(filepath.Dir(path), ".next-"+filepath.Base(path))
+	retired := filepath.Join(filepath.Dir(path), ".retired-"+filepath.Base(path))
 	var opens atomic.Int32
 	var stop atomic.Bool
+	var failure error // set by the writer before it closes done, read by release after it has seen done closed
 	done := make(chan struct{})
 	go func() {
 		defer close(done) // every way out (open failed, told to stop, contents all sent) closes done
 		for _, c := range contents {
+			if stop.Load() {
+				return
+			}
 			f, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until a reader opens the pipe
 			if err != nil {
+				failure = fmt.Errorf("open the pipe for writing: %w", err)
+
 				return
 			}
 			if stop.Load() { // the reader is release's: it is only there to let the writer go
@@ -51,17 +71,41 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 				return
 			}
 			opens.Add(1) // counted as soon as the reader is there, before it has read anything
+			if err := os.Link(path, retired); err != nil {
+				failure = fmt.Errorf("give the pipe a second name: %w", err)
+				_ = f.Close()
+
+				return
+			}
+			if err := syscall.Mkfifo(next, 0o600); err != nil {
+				failure = fmt.Errorf("make the next pipe: %w", err)
+				_ = os.Remove(retired)
+				_ = f.Close()
+
+				return
+			}
+			if err := os.Rename(next, path); err != nil {
+				failure = fmt.Errorf("swap the next pipe in: %w", err)
+				_ = os.Remove(next)
+				_ = os.Remove(retired)
+				_ = f.Close()
+
+				return
+			}
 			_, _ = f.WriteString(c)
 			_ = f.Close()
-			awaitReaderGone(path, &stop)
+			awaitReaderGone(retired, &stop)
+			_ = os.Remove(retired)
 		}
 	}()
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
 			// Stop is set before the reader opens, so a writer that gets past its open because of this reader sees it. The
-			// reader reads nothing and stays open until the writer has exited, so the writer gets through its open
-			// whenever it gets there: a reader that came and went before the writer reached its open would be missed.
+			// reader reads nothing and stays open until the writer has exited. The writer only changes what path names
+			// after an open has succeeded and it has seen that stop is not set, and it looks at stop again before its
+			// next open: so this reader either opens the pipe the writer is about to open or finds the writer already
+			// told to stop.
 			stop.Store(true)
 			r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			if err == nil {
@@ -69,6 +113,9 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 			}
 			select {
 			case <-done:
+				if failure != nil {
+					t.Errorf("the pipe writer failed: %v", failure)
+				}
 			case <-time.After(releaseTimeout):
 				if err != nil {
 					t.Errorf("the pipe writer did not exit within %s: release could not open a reader to let it go: %v", releaseTimeout, err)
@@ -88,14 +135,17 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 	}
 }
 
-// awaitReaderGone returns once nobody has the pipe open for reading, or stop is set. Without it the writer would open the
-// pipe again before the reader that just got its contents had seen the end of them, and that reader would go on into the
-// next contents. A pipe with no reader refuses a non-blocking open for writing (ENXIO), which is how it is told. Stop ends
-// the wait because release holds a reader open until the writer has exited.
-func awaitReaderGone(path string, stop *atomic.Bool) {
+// awaitReaderGone returns once nobody has the pipe named by retired open for reading, or stop is set, or a while has
+// passed. It is given the name of the pipe that has just been replaced at the path, never the path itself: a pipe with no
+// reader refuses a non-blocking open for writing (ENXIO), which is how it is told, but an open like that on the path can
+// pair with the next reader of the path and hand it an empty file. A reader that opens the path after the rename does not
+// reach the retired pipe. The repeated opens matter on macOS for another reason: without them a reader was seen to stay
+// in read after the writer had written and closed, and with them that was not seen again. Stop ends the wait; release
+// may be holding this very pipe open.
+func awaitReaderGone(retired string, stop *atomic.Bool) {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) && !stop.Load() {
-		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		f, err := os.OpenFile(retired, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return // ENXIO: no reader (or the pipe is gone)
 		}
