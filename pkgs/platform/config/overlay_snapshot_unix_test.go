@@ -23,37 +23,58 @@ import (
 
 const sentinelKey = "snapshot-key-do-not-print"
 
+// releaseTimeout is how long release waits for the writer to exit before it fails the test.
+const releaseTimeout = 10 * time.Second
+
 // serve makes a named pipe at path and answers its opens in order: contents[0] to the first, contents[1] to the next, and
-// so on. The function it returns reports how many opens a reader made, and then lets the writer go; call it after Load.
+// so on. The function it returns reports how many opens a reader made, and then stops the writer and waits for it to
+// exit; call it after Load. Opens made by release itself are not counted.
 func serve(t *testing.T, path string, contents ...string) func() int {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
 		t.Skipf("no named pipes here: %v", err)
 	}
 	var opens atomic.Int32
+	var stop atomic.Bool
 	done := make(chan struct{})
 	go func() {
-		defer close(done)
+		defer close(done) // every way out (open failed, told to stop, contents all sent) closes done
 		for _, c := range contents {
 			f, err := os.OpenFile(path, os.O_WRONLY, 0) // blocks until a reader opens the pipe
 			if err != nil {
 				return
 			}
+			if stop.Load() { // the reader is release's: it is only there to let the writer go
+				_ = f.Close()
+
+				return
+			}
 			opens.Add(1) // counted as soon as the reader is there, before it has read anything
 			_, _ = f.WriteString(c)
 			_ = f.Close()
-			awaitReaderGone(path)
+			awaitReaderGone(path, &stop)
 		}
 	}()
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			// A writer still waiting for a reader (the loader read once and never came back) is let go by a reader that
-			// reads nothing.
-			if r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				_ = r.Close()
+			// Stop is set before the reader opens, so a writer that gets past its open because of this reader sees it. The
+			// reader reads nothing and stays open until the writer has exited, so the writer gets through its open
+			// whenever it gets there: a reader that came and went before the writer reached its open would be missed.
+			stop.Store(true)
+			r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			if err == nil {
+				defer func() { _ = r.Close() }()
 			}
-			<-done
+			select {
+			case <-done:
+			case <-time.After(releaseTimeout):
+				if err != nil {
+					t.Errorf("the pipe writer did not exit within %s: release could not open a reader to let it go: %v", releaseTimeout, err)
+				} else {
+					t.Errorf("the pipe writer did not exit within %s of release", releaseTimeout)
+				}
+			}
 		})
 	}
 	t.Cleanup(release)
@@ -66,12 +87,13 @@ func serve(t *testing.T, path string, contents ...string) func() int {
 	}
 }
 
-// awaitReaderGone returns once nobody has the pipe open for reading. Without it the writer would open the pipe again
-// before the reader that just got its contents had seen the end of them, and that reader would go on into the next
-// contents. A pipe with no reader refuses a non-blocking open for writing (ENXIO), which is how it is told.
-func awaitReaderGone(path string) {
+// awaitReaderGone returns once nobody has the pipe open for reading, or stop is set. Without it the writer would open the
+// pipe again before the reader that just got its contents had seen the end of them, and that reader would go on into the
+// next contents. A pipe with no reader refuses a non-blocking open for writing (ENXIO), which is how it is told. Stop ends
+// the wait because release holds a reader open until the writer has exited.
+func awaitReaderGone(path string, stop *atomic.Bool) {
 	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	for time.Now().Before(deadline) && !stop.Load() {
 		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return // ENXIO: no reader (or the pipe is gone)
@@ -191,4 +213,20 @@ func TestSnapshot_OverlayIsReadOnce(t *testing.T) {
 			t.Errorf("the overlay was opened %d times, want 1", n)
 		}
 	})
+}
+
+// A pipe nobody ever opens for reading must not hold the test up: serve's release lets the writer go and returns, with
+// no open counted.
+func TestSnapshot_ReleaseWithoutReader(t *testing.T) {
+	opened := serve(t, filepath.Join(t.TempDir(), "p"), "one\n", "two\n")
+	got := make(chan int, 1)
+	go func() { got <- opened() }()
+	select {
+	case n := <-got:
+		if n != 0 {
+			t.Errorf("the pipe was opened %d times with no reader, want 0", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("release did not return within 5s with no reader: the writer is still waiting to open the pipe")
+	}
 }
