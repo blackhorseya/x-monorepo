@@ -205,8 +205,8 @@ groups:
             its cursor is advancing, and pg_stat_activity for old transactions. For a group that will not run again,
             `--forget-group <name>` deletes its cursor so it no longer holds rows back (or POST
             `{"bounded_context":"<schema>","older_than":"2592000s","dry_run":true,"forget_groups":["<name>"]}` to
-            `/api/admin.v1.AdminService/Prune`, <schema> being the part of the table name before the dot; a dry run
-            first, then `"dry_run":false`). Forgetting a live group makes it restart from
+            `/api/admin.v1.AdminService/Prune` (<schema> being the part of the table name before the dot; 2592000s = 720h,
+            use your own retention); a dry run first, then `"dry_run":false`). Forgetting a live group makes it restart from
             worker.start_from.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
