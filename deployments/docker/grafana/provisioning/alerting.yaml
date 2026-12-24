@@ -3,12 +3,11 @@
 # Alerting provisioning is read at startup only: after editing run `task grafana-reload`.
 #
 # The worker-eventbus group evaluates what apps/worker exports: the platform/eventbus.Lag gauges are per replica,
-# so rules on their values aggregate with max, never sum (the absent rule, which also reads go_goroutine_count,
-# only asks whether series exist). The rpc-auth group reads counters
+# so rules on their values aggregate with max, never sum. The rpc-auth group reads counters
 # (auth_decisions_total, rpc_server_call_duration_seconds_count), which are summed across replicas. Thresholds are a laptop/demo starting point —
 # a deployment tunes them here, and routes them by attaching a notification policy to the
-# severity label (nothing is provisioned for delivery: the alerts show in Alerting → Alert rules
-# and as state on the "Worker — eventbus" panels of the x-monorepo / service dashboard).
+# severity label (nothing is provisioned for delivery: the alerts show in Alerting → Alert rules,
+# and the rules that name a panel (__panelId__) also as state on it in the x-monorepo / service dashboard).
 apiVersion: 1
 
 groups:
@@ -208,16 +207,13 @@ groups:
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 
-      # Neither a lag series nor runtime metrics from a service named "worker". Each half alone can be normal: a worker
-      # with no consumers registered exports no eventbus_consumer_lag, and a worker may export under another job.
-      # The rule relies on `job` = "worker". `job` is otel.service_name, or the executable name when that is empty:
-      # "worker" for ./bin/worker, "app" in the image (ENTRYPOINT /app), so an idle worker run from the image fires
-      # this rule unless APP_OTEL_SERVICE_NAME=worker is set (Helm: worker.extraEnv).
-      # Not covered: lag series that disappear while a service named "worker" keeps exporting (consumers removed).
-      # When the service name of a `worker prune` / `worker poison` run is also "worker", the condition is false for a
-      # few minutes after it.
+      # A measurement behind the eventbus gauges failed, or no worker reports them: the rules above do not see either
+      # (noDataState: OK). One rule for both, because samples that arrive less often than the query lookback make a
+      # lasting failure alternate with no data, and two rules would restart each other's `for`. eventbus.collect.failed
+      # comes from every process that registers eventbus.Lag, with or without consumers and whatever its service name:
+      # the worker, not `worker prune` / `worker poison`.
       - uid: x-monorepo-eventbus-absent
-        title: Eventbus metrics absent
+        title: Eventbus metrics absent or failing
         condition: C
         data:
           - refId: A
@@ -226,7 +222,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: absent(eventbus_consumer_lag) and on() absent(go_goroutine_count{job="worker"})
+              expr: max(eventbus_collect_failed) or absent(eventbus_collect_failed)
           - refId: C
             datasourceUid: __expr__
             model:
@@ -240,14 +236,24 @@ groups:
         execErrState: Error
         labels: { severity: warning, service: worker }
         annotations:
-          summary: 'no eventbus_consumer_lag and no runtime metrics from job="worker" for 10 minutes'
+          summary: "eventbus measurements are failing, or no worker is reporting them"
           description: >-
-            There is no eventbus_consumer_lag series and no go_goroutine_count series with job="worker". Possible causes
-            include no worker running, otel.endpoint not set or an export that does not reach the collector, a failing
-            metric collection (when an eventbus gauge query fails, the worker exports none of its metrics for that
-            interval), or a worker with no consumers that exports under another service name. To tell them apart, check
-            the worker process, its otel.endpoint, its stderr for `eventbus: ...` lines (plain text, not the JSON log),
-            and compare `count by (job) (go_goroutine_count)` with its otel.service_name.
+            For 10 minutes, eventbus_collect_failed has been above 0 or has had no series. The alert's value is not a
+            count of failures: it is also 1 when there is no series. Query `max(eventbus_collect_failed)` first, over
+            the last 10 minutes or more, since the two states can alternate.
+
+            No result: no worker is reporting; a running worker reports it even with no consumers registered. Possible
+            causes include no worker running, otel.endpoint not set or an export that does not reach the collector, or a
+            worker built before this gauge. To tell them apart, check the worker process and its version, its
+            otel.endpoint, and `count by (job) (go_goroutine_count)` for the services that are exporting.
+
+            A number above 0: that many measurements (one per cursor, poison table, outbox table or inbox) failed in a
+            collection of the worst replica and reported no series. It is not a number of independent faults: one
+            missing offsets table fails both the lag and the outbox measurement of its topic, and the measurements
+            share one 5s budget, so those after a timeout fail too. Possible causes include Postgres or Redis
+            unreachable, a slow query, or a missing table (a migration not applied). To tell them apart, read the
+            worker's stderr: each `eventbus: ...` line names the measurement and its error (plain text, not the JSON
+            log).
 
   - orgId: 1
     name: rpc-auth

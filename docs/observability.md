@@ -23,8 +23,8 @@
   `eventbus_outbox_rows{table}` / `eventbus_outbox_oldest_age_seconds{table}` 是每張 outbox 表的大小與最老一列的年齡，
   `eventbus_outbox_held{table}` / `eventbus_outbox_oldest_held_age_seconds{table}` 是 offsets 表裡**任一** group 的 cursor 還沒越過的列
   （prune 不管多老都留著；held 的年齡一直長而 consumer lag 很低時，可能原因包括沒人跑的 group、長時間未結束的寫入交易（lag 不算它後面的列，held 會算），要看 `AdminService.Prune` dry run 的 `blockers`、各 group 的 cursor 有沒有前進、`pg_stat_activity` 才分得出來），`eventbus_inbox_rows{schema}` /
-  `eventbus_inbox_oldest_age_seconds{schema}` 是 `<bc>.inbox`。這些是 `count(*)` 全表掃，表很大時把 OTLP 的 collect 間隔拉長。
-  每個 replica 都回報同一組數字：**用 `max`，不要 `sum`**。
+  `eventbus_inbox_oldest_age_seconds{schema}` 是 `<bc>.inbox`。同一個 callback 另報 `eventbus_collect_failed`（沒有 label）：這一輪失敗的量測數（cursor、poison 表、outbox 表、inbox 各算一個），沒失敗是 0，沒有東西可量的 idle worker 也回報 0。失敗的量測那一輪沒有 series，錯誤交給 OTel error handler（stderr 的 `eventbus: …`），callback 本身不回 error：`PeriodicReader` 在任一 callback 回 error 的那一輪，整個 provider 的指標都不匯出。這些是 `count(*)` 全表掃，表很大時把 OTLP 的 collect 間隔拉長。
+  backlog 與表的數字每個 replica 相同：**用 `max`，不要 `sum`**（`eventbus_collect_failed` 是各 replica 自己的，告警也取 `max`）。
   worker 沒有 HTTP server，這些只走 OTLP（60s 一次）
 - **rpc 不延續外部帶進來的 `traceparent`**。信不信任遠端 trace 由各 composition root 在程式裡宣告（`apps/rpc` 的 `TraceOptions` 是 `server.DistrustRemoteTrace()`，併在 `NewServerOptions` 裡用 wire 提供），不是 config、env 或 Helm value，operator 沒有入口能在 rpc 上打開；`server.New` 不帶選項時也是不信任（`pkgs/platform/server/trace_test.go`，protocol path 與 `/api` 兩個 mount、成功與業務錯誤都測）。`server.TrustRemoteTrace()` 仍在 `pkgs/platform/server`，但目前沒有任何服務使用它。
   - **兩種 SDK 狀態都不延續**。要查這張單的 trace，用回應的 `X-Trace-Id`，**不要**用自己送進來的 trace id。

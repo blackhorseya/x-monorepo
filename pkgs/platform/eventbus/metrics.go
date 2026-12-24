@@ -11,6 +11,7 @@ import (
 
 	"github.com/ThreeDotsLabs/watermill/message"
 	goredis "github.com/redis/go-redis/v9"
+	otelapi "go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"gorm.io/gorm"
@@ -108,9 +109,22 @@ type LagOptions struct {
 //	eventbus.inbox.rows{schema}             rows in <schema>.inbox
 //	eventbus.inbox.oldest_age{schema}       seconds since the oldest inbox row was consumed; 0 when empty
 //
+// and whether the collection itself worked:
+//
+//	eventbus.collect.failed                 measurements that failed in this collection; 0 when none, also with nothing to measure
+//
+// A measurement is one cursor, poison table, outbox table or inbox. One that
+// fails reports no series for this collection and goes to the OTel error
+// handler (stderr unless one is set); the others are still reported, and the
+// callback returns no error, because a PeriodicReader exports nothing of the
+// whole provider for a collection in which a callback does. The count is not a
+// number of independent faults: one missing offsets table fails both the lag and
+// the outbox measurement of its topic, and the measurements share one 5s budget,
+// so those after a timeout fail too.
+//
 // Prometheus: eventbus_consumer_lag, eventbus_consumer_oldest_age_seconds, eventbus_poison_messages,
 // eventbus_outbox_rows, eventbus_outbox_oldest_age_seconds, eventbus_outbox_held, eventbus_outbox_oldest_held_age_seconds,
-// eventbus_inbox_rows, eventbus_inbox_oldest_age_seconds.
+// eventbus_inbox_rows, eventbus_inbox_oldest_age_seconds, eventbus_collect_failed.
 //
 // An oldest_age past the retention prune runs with, and a growing
 // oldest_held_age, each have several possible causes that the number alone does
@@ -130,9 +144,9 @@ type LagOptions struct {
 // lag (after XDEL / XTRIM) only pending is counted, so 0 does not show that the
 // group is caught up.
 //
-// Every replica reports the same numbers: aggregate with max, not sum. The
-// callback runs one query per cursor with a 5s budget; unregister the result
-// when the process stops consuming.
+// Every replica reports the same backlog and table numbers: aggregate with max,
+// not sum. Unregister the result when the process stops consuming; no series of
+// these gauges is reported after that.
 func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) {
 	meter := mp.Meter(scopeName)
 	lag, err := meter.Int64ObservableGauge("eventbus.consumer.lag",
@@ -191,6 +205,13 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 		return nil, err
 	}
 
+	collectFailed, err := meter.Int64ObservableGauge("eventbus.collect.failed",
+		metric.WithUnit("{measurement}"),
+		metric.WithDescription("Eventbus measurements (a cursor, poison table, outbox table or inbox each) that failed in this collection."))
+	if err != nil {
+		return nil, err
+	}
+
 	var sqlDB *sql.DB
 	if opts.DB != nil {
 		if sqlDB, err = opts.DB.DB(); err != nil {
@@ -207,11 +228,15 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 	return meter.RegisterCallback(func(c context.Context, o metric.Observer) error {
 		c, cancel := context.WithTimeout(c, 5*time.Second)
 		defer cancel()
-		var errs []error
+		var failed int64
+		fail := func(err error) {
+			failed++
+			otelapi.Handle(err)
+		}
 		for _, cur := range opts.Postgres {
 			n, oldest, err := postgresLag(c, sqlDB, cur)
 			if err != nil {
-				errs = append(errs, err)
+				fail(err)
 				continue
 			}
 			attrs := metric.WithAttributes(cursorAttrs(cur, "postgres")...)
@@ -221,7 +246,7 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 		for _, cur := range opts.RedisStreams {
 			n, oldest, err := redisLag(c, opts.Redis, cur)
 			if err != nil {
-				errs = append(errs, err)
+				fail(err)
 				continue
 			}
 			attrs := metric.WithAttributes(cursorAttrs(cur, "redis")...)
@@ -231,7 +256,7 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 		for _, topic := range opts.PoisonTopics {
 			var n int64
 			if err := sqlDB.QueryRowContext(c, `SELECT count(*) FROM `+TableName(topic)).Scan(&n); err != nil {
-				errs = append(errs, fmt.Errorf("eventbus: poison %s: %w", topic, err))
+				fail(fmt.Errorf("eventbus: poison %s: %w", topic, err))
 				continue
 			}
 			o.ObserveInt64(poison, n, metric.WithAttributes(attribute.String("topic", topic)))
@@ -239,7 +264,7 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 		for _, table := range opts.OutboxTables {
 			s, err := outboxState(c, sqlDB, table)
 			if err != nil {
-				errs = append(errs, err)
+				fail(err)
 				continue
 			}
 			attrs := metric.WithAttributes(attribute.String("table", table))
@@ -253,7 +278,7 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 			var oldest float64
 			err := sqlDB.QueryRowContext(c, `SELECT count(*), coalesce(extract(epoch FROM now() - min(consumed_at)), 0) FROM `+schema+`.inbox`).Scan(&n, &oldest)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("eventbus: inbox %s: %w", schema, err))
+				fail(fmt.Errorf("eventbus: inbox %s: %w", schema, err))
 				continue
 			}
 			attrs := metric.WithAttributes(attribute.String("schema", schema))
@@ -261,8 +286,10 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 			o.ObserveFloat64(inboxAge, oldest, attrs)
 		}
 
-		return errors.Join(errs...)
-	}, lag, age, poison, outboxRows, outboxAge, outboxHeld, outboxHeldAge, inboxRows, inboxAge)
+		o.ObserveInt64(collectFailed, failed)
+
+		return nil
+	}, lag, age, poison, outboxRows, outboxAge, outboxHeld, outboxHeldAge, inboxRows, inboxAge, collectFailed)
 }
 
 // tableState is one outbox table's size and what retention can do with it.
