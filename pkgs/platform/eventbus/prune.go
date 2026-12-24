@@ -17,14 +17,15 @@ type PruneOptions struct {
 	OlderThan time.Duration
 	// Unconsumed also prunes topic tables no consumer group has a cursor on
 	// (a published-only topic, or a deployment whose worker never ran). Off
-	// by default: with no cursor there is no proof anything read the rows.
+	// by default.
 	Unconsumed bool
 	// DryRun counts instead of deleting.
 	DryRun bool
-	// BatchSize rows per DELETE (default 10000), so a first run on a big
-	// table is many short statements, not one long one. Each commits on its
-	// own only when the context carries no transaction (the CLI and the admin
-	// RPC carry none); inside one they all share its lifetime and locks.
+	// BatchSize rows per DELETE on a topic table (default 10000), so a first
+	// run on a big table is many short statements, not one long one. Each
+	// commits on its own only when the context carries no transaction (the CLI
+	// and the admin RPC carry none); inside one they all share its lifetime and
+	// locks.
 	BatchSize int
 	// ForgetGroups are consumer groups whose cursors are deleted from the
 	// table's offsets table first, so they no longer hold rows back: groups
@@ -42,21 +43,18 @@ type PruneResult struct {
 	Table string
 	// Rows deleted (or, dry run, that would be).
 	Rows int64
-	// Skipped says why nothing was touched ("" when the table was pruned).
+	// Skipped says why the table was skipped ("" when it was not).
 	Skipped string
 	// Blockers are the consumer groups with rows they have not read on this
-	// table, oldest unread first, whatever the rows' age — the same "held"
-	// the outbox gauges report. The ones whose OldestUnread is past
-	// OlderThan are what keeps prunable rows from going; a group that will
-	// never catch up belongs in ForgetGroups.
+	// table, oldest unread first, whatever the rows' age. The ones whose
+	// OldestUnread is past OlderThan are what keeps prunable rows from going;
+	// a group that will never catch up belongs in ForgetGroups.
 	Blockers []Blocker
 	// Forgotten are the ForgetGroups that had a cursor on this table.
 	Forgotten []string
 }
 
-// unread is the subscriber's / lag gauge's "row m is still to read for the
-// cursor row o" predicate, shared by prune (its negation is "prunable") and
-// the outbox gauges (unread for the lowest cursor is "held back").
+// unread is the "row m is past cursor row o" predicate.
 //
 // It is a row-value comparison, not (tx = o.tx AND offset > acked) OR tx > o.tx:
 // the two are the same ordering, but only this form lets the planner range-scan
@@ -93,13 +91,10 @@ func TopicTables(c context.Context, db *gorm.DB, schema string) ([]string, error
 }
 
 // PruneTopicTable deletes the rows of one outbox table (TopicTables) that are
-// older than opts.OlderThan and that every consumer group with a cursor on
-// the table has acknowledged — the negation of the "still unread" predicate
-// the subscriber and the lag gauge use: a group g has read row m when
-// m.transaction_id < g.last_processed_transaction_id, or they are equal and
-// m.offset <= g.offset_acked. A table with no cursor at all is skipped
-// unless opts.Unconsumed. created_at is TIMESTAMP (no zone), so the age is
-// computed against localtimestamp in SQL, like the lag gauge.
+// older than opts.OlderThan and at or before every remaining consumer group's
+// cursor on the table. A table with no cursor at all is skipped unless
+// opts.Unconsumed. created_at is TIMESTAMP (no zone), so the age is computed
+// against localtimestamp in SQL, like the lag gauge.
 func PruneTopicTable(c context.Context, db *gorm.DB, table string, opts PruneOptions) (PruneResult, error) {
 	res := PruneResult{Table: table}
 	if opts.OlderThan <= 0 {
@@ -140,8 +135,8 @@ func PruneTopicTable(c context.Context, db *gorm.DB, table string, opts PruneOpt
 		args = append(args, res.Forgotten)
 	}
 	// Who is behind, by how much and since when — no age filter, so a stale
-	// group shows up before its rows reach the retention (the held gauge and
-	// its alert see it that early too), whatever happens next.
+	// group shows up before its rows reach the retention (the held gauge
+	// sees it that early too), whatever happens next.
 	blockQ := `SELECT o.consumer_group AS "group", count(*) AS unread,
 		extract(epoch FROM localtimestamp - min(m.created_at)) AS oldest_secs
 		FROM ` + table + ` m JOIN ` + offsets + ` ON (` + unread + `) GROUP BY 1 ORDER BY 3 DESC, 1`
@@ -211,10 +206,10 @@ func PruneSchema(c context.Context, db *gorm.DB, schema string, opts PruneOption
 
 // PruneInbox deletes a bounded context's inbox rows (`<schema>.inbox`,
 // usecasex.Idempotent) older than olderThan, except the ids still parked in
-// any poison table: `poison requeue` republishes a message under its original
-// id, and the inbox row is what stops a BC that already consumed it from
-// doing so again. Every BC's poison table counts, because BC A's inbox
-// protects against BC B's requeue.
+// the poison tables of poisonSchemas: `poison requeue` republishes a message
+// under its original id, and the inbox row is what stops a BC that already
+// consumed it from doing so again. All of poisonSchemas count, because BC A's
+// inbox protects against BC B's requeue.
 func PruneInbox(c context.Context, db *gorm.DB, schema string, olderThan time.Duration, poisonSchemas []string, dryRun bool) (PruneResult, error) {
 	res := PruneResult{Table: schema + ".inbox"}
 	if olderThan <= 0 {

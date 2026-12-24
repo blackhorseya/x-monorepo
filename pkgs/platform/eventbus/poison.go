@@ -26,7 +26,7 @@ type PoisonMessage struct {
 	Offset    int64
 	UUID      string
 	CreatedAt time.Time
-	// Topic the message was consumed from and will be requeued to.
+	// Topic the message was consumed from, where a requeue sends it.
 	Topic string
 	// Handler that gave up on it (the topic, see Register) and the last error.
 	Handler string
@@ -36,9 +36,7 @@ type PoisonMessage struct {
 	Metadata message.Metadata
 }
 
-// poisonKeys is what PoisonQueue adds; Requeue strips them so the message
-// goes back as it was published (and PoisonQueue sets them again if it
-// fails again).
+// poisonKeys is what PoisonQueue adds; Requeue strips them.
 var poisonKeys = []string{
 	middleware.ReasonForPoisonedKey,
 	middleware.PoisonedTopicKey,
@@ -46,9 +44,8 @@ var poisonKeys = []string{
 	middleware.PoisonedSubscriberKey,
 }
 
-// ListPoison returns up to limit parked messages of poisonTopic, oldest
-// first; limit <= 0 means all. Nothing consumes a poison table, so this is
-// the whole backlog eventbus.poison.messages counts.
+// ListPoison returns up to limit parked messages of poisonTopic, in ascending
+// offset order; limit <= 0 means all.
 func ListPoison(c context.Context, db *gorm.DB, poisonTopic string, limit int) ([]PoisonMessage, error) {
 	q := `SELECT "offset", uuid, created_at, payload, metadata FROM ` + TableName(poisonTopic) + ` ORDER BY "offset"`
 	if limit > 0 {
@@ -77,10 +74,9 @@ func ListPoison(c context.Context, db *gorm.DB, poisonTopic string, limit int) (
 // all in one transaction: a row is either back on its topic or still parked,
 // never both or neither. The republished message keeps its uuid, payload and
 // trace metadata and loses the poison keys. It lands in the topic's outbox
-// table like any other publish, so every consumer group behind the topic —
-// including the Redis forwarder — picks it up again. offsets empty = every
-// row. Returns how many were requeued; rows that no longer exist are not an
-// error (someone else handled them).
+// table. The topic is shared: every consumer group behind it may receive it
+// again, not only the one that failed. offsets empty = every row. Returns how
+// many were requeued; rows that no longer exist are not an error.
 func Requeue(c context.Context, db *gorm.DB, poisonTopic string, offsets ...int64) (int, error) {
 	n := 0
 	err := postgres.Transaction(c, db, func(c context.Context, tx *gorm.DB) error {
