@@ -101,18 +101,20 @@ const (
 )
 
 // NewAuthInterceptor builds the interceptor for cfg. With auth.mode off it
-// returns nil (nothing to install). Otherwise every RPC that reaches it is
-// resolved to a principal: X-API-Key against auth.api_keys and then the resolver (nil when
-// no BC manages keys; the static keys stay the break-glass path that needs no
-// database), else Authorization: Bearer against auth.jwt; a credential that is present but does not verify is
-// always an error (even in optional mode — a bad token is never "anonymous"),
-// a missing one is anonymous in optional mode and Unauthenticated in required
-// mode. A method declared public in its proto skips all of it. The principal goes into the
-// context, into the request logger as `sub` (use-case lines), onto the rpc
-// access line (`auth`, `sub`, see NewLoggingInterceptor) and onto the span
-// (enduser.id, enduser.roles, auth.method) — the audit trail across Loki and
-// Tempo. Names and credentials are never recorded. Every decision is counted
-// on mp's auth.decisions{result, method} (see the Result* constants).
+// returns nil (nothing to install). Otherwise it checks the credential of each
+// RPC that reaches it: X-API-Key against auth.api_keys and then the resolver
+// (nil when no BC manages keys; the static keys stay the break-glass path that
+// needs no database), else Authorization: Bearer against OIDC (auth_oidc.go,
+// when wired, for its issuers) or auth.jwt. A credential it checks that does not
+// verify is always an error (even in optional mode — a bad token is never
+// "anonymous"), a missing one is anonymous in optional mode and Unauthenticated
+// in required mode. A method declared public in its proto skips the check. When
+// the credential resolves to a principal, it goes into the context, into the
+// request logger as `sub` (use-case lines), onto the rpc access line (see
+// NewLoggingInterceptor) and, when there is a trace, onto the span (enduser.id,
+// enduser.roles) — the audit trail across Loki and Tempo. Names and credentials
+// are never recorded. Every decision is counted on mp's
+// auth.decisions{result, method} (see the Result* constants).
 func NewAuthInterceptor(cfg config.Auth, mp metric.MeterProvider, resolver CredentialResolver, oidcAuth OIDCAuth) (connect.ServerInterceptor, error) {
 	interceptor, _, err := newAuthInterceptor(cfg, mp, resolver, oidcAuth)
 

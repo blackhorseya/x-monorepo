@@ -18,9 +18,8 @@ import (
 
 // x-error-codes of the limit interceptors.
 const (
-	// TimeoutCode: set by the timeout interceptor on an RPC that failed past its
-	// deadline (http.timeout, or the client's shorter one); whatever the use case
-	// did was rolled back by its context.
+	// TimeoutCode: the timeout interceptor sets it on a call that failed after
+	// its deadline passed.
 	TimeoutCode = "request.timeout"
 	// RateLimitedCode: no token in the bucket; Retry-After says when.
 	RateLimitedCode = "request.rate_limited"
@@ -30,8 +29,8 @@ const (
 
 // NewTimeoutInterceptor bounds the RPCs that reach it to timeout: the use case
 // runs with a context that expires, so a slow query is cancelled rather than holding
-// the server (and a shutdown drain) hostage. A use case that failed because
-// the deadline passed answers DEADLINE_EXCEEDED + x-error-code
+// the server (and a shutdown drain) hostage. A call that fails after the
+// deadline passed answers DEADLINE_EXCEEDED + x-error-code
 // request.timeout whatever error it surfaced with (a pgx error wrapping
 // context.DeadlineExceeded would otherwise be mapped to INTERNAL by
 // ToConnectError); one that still succeeded keeps its response — the work

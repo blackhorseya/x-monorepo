@@ -15,8 +15,8 @@ http:
   # least one readiness probe period), then give in-flight requests shutdown_timeout.
   shutdown_delay: 0s
   shutdown_timeout: 15s
-  # server-side deadline of one RPC: the use case's context expires, the client gets
-  # DEADLINE_EXCEEDED (x-error-code request.timeout). 0 = none.
+  # server-side deadline of one RPC: the use case's context expires, and a call that then fails gets
+  # DEADLINE_EXCEEDED (x-error-code request.timeout); one that still succeeds is answered. 0 = none.
   timeout: 10s
   # token bucket on RPCs, outside auth: rps 0 = off; burst 0 = rps; by: global | peer (client IP)
   rate_limit:
@@ -29,7 +29,7 @@ auth:
   # does not verify and lets a call without one through as anonymous; required: it rejects that call too.
   # Both rejections are UNAUTHENTICATED (x-error-code auth.unauthenticated / auth.invalid_credential).
   # Methods declared public in their proto are not checked.
-  # Probes, /api/metrics and /api/docs are outside the RPC chain and always open.
+  # Probes, /api/metrics and /api/docs (when served) are outside the RPC chain and always open.
   mode: off
   # Static keys for X-API-Key, "name=key[:role|role],name=key" (≥16 chars each); the principal's
   # subject is the name, roles the list after the colon. A role holds the permission of the same name

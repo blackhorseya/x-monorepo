@@ -59,8 +59,9 @@ type HTTP struct {
 	// terminationGracePeriodSeconds must exceed shutdown_delay + shutdown_timeout.
 	ShutdownTimeout time.Duration `mapstructure:"shutdown_timeout"`
 	// Timeout is the server-side deadline of one RPC (platform/server
-	// timeout interceptor): the use case's context expires and the client
-	// gets DEADLINE_EXCEEDED. 0 = none. config.Load defaults it to 10s.
+	// timeout interceptor): the use case's context expires, and a call that then
+	// fails answers DEADLINE_EXCEEDED (one that still succeeds keeps its
+	// response). 0 = none. config.Load defaults it to 10s.
 	Timeout time.Duration `mapstructure:"timeout"`
 	// RateLimit is the token-bucket limit on RPCs (platform/server rate
 	// limit interceptor). Off unless RPS is set.
