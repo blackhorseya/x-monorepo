@@ -112,6 +112,13 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"platform", []string{"platform"}, nil, "reserved"},
 		{"main", []string{"main"}, nil, "reserved"},
 		{"too long", []string{longName}, nil, "characters"},
+		{"module path v0", []string{"v0"}, nil, `name "v0" cannot be a Go module path element: invalid version`},
+		{"module path v1", []string{"v1"}, nil, `name "v1" cannot be a Go module path element: invalid version`},
+		{"module path v01", []string{"v01"}, nil, `name "v01" cannot be a Go module path element: invalid version`},
+		{"module path v2", []string{"v2"}, nil, `name "v2" cannot be a Go module path element: should be v2, not v0`},
+		{"module path v10", []string{"v10"}, nil, `name "v10" cannot be a Go module path element: should be v10, not v0`},
+		{"module path com1", []string{"com1"}, nil, `name "com1" cannot be a Go module path element: "com1" disallowed as path element component on Windows`},
+		{"module path aux", []string{"aux"}, nil, `name "aux" cannot be a Go module path element: "aux" disallowed as path element component on Windows`},
 		{"existing BC", []string{"legacy"}, nil, "already exists"},
 		{"missing anchor", []string{"alpha"}, func(t *testing.T, root string) {
 			write(t, root, "buf.gen.yaml", []byte(strings.ReplaceAll(read(t, root, "buf.gen.yaml"), "# new-bc:go-package", "# gone")))
@@ -146,6 +153,9 @@ func TestRefusalChangesNothing(t *testing.T) {
 			if !strings.Contains(stderr, tc.want) {
 				t.Fatalf("stderr %q does not say %q", stderr, tc.want)
 			}
+			if strings.Contains(stderr, "example.com") {
+				t.Fatalf("stderr %q shows the placeholder module path", stderr)
+			}
 			after := snapshot(t, root)
 			if len(after) != len(before) {
 				t.Fatalf("the tree has %d entries after, %d before", len(after), len(before))
@@ -156,6 +166,50 @@ func TestRefusalChangesNothing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The templates use .Title both in the .proto files and to refer to what protoc-gen-go generates from
+// them, so it has to be the name protoc-gen-go itself gives the message and the field <name>. The
+// expected values are what protoc-gen-go emits for these names: it also capitalises a letter that
+// follows a digit. v2ray, ipv4 and com10 only look like names Go refuses and stay accepted.
+func TestTitleMatchesProtocGenGo(t *testing.T) {
+	for _, tc := range []struct{ name, title string }{
+		{"orders", "Orders"},
+		{"w110demo", "W110Demo"},
+		{"a1b2c3", "A1B2C3"},
+		{"x9", "X9"},
+		{"v2ray", "V2Ray"},
+		{"ipv4", "Ipv4"},
+		{"com10", "Com10"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := repoCopy(t)
+			if code, stderr := gen(root, tc.name, "--events"); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			for file, message := range map[string]string{"entity.proto": tc.title, "event.proto": tc.title + "Created"} {
+				rel := "protos/" + tc.name + "/v1/" + file
+				if got, want := read(t, root, rel), "\nmessage "+message+" {"; !strings.Contains(got, want) {
+					t.Errorf("%s has no %q:\n%s", rel, strings.TrimSpace(want), got)
+				}
+			}
+		})
+	}
+}
+
+// task rename accepts a module prefix with no dot in its first element, so the name check must not
+// judge the whole module path.
+func TestModulePrefixWithoutDot(t *testing.T) {
+	root := repoCopy(t)
+	for _, rel := range sharedFiles {
+		write(t, root, rel, []byte(strings.ReplaceAll(read(t, root, rel), "github.com/blackhorseya/x-monorepo", "myorg/repo")))
+	}
+	if code, stderr := gen(root, "orders"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if got := read(t, root, "pkgs/orders/go.mod"); !strings.HasPrefix(got, "module myorg/repo/pkgs/orders\n") {
+		t.Fatalf("pkgs/orders/go.mod:\n%s", got)
 	}
 }
 
