@@ -15,11 +15,9 @@ import (
 	"github.com/blackhorseya/x-monorepo/pkgs/platform/eventbus"
 )
 
-// newPruneCmd is `worker prune`: delete what only grows — the outbox rows
-// every consumer group has acknowledged and the inbox rows of consumed
-// messages — once they are older than --older-than. Poison tables are not
-// touched (poison drop is the explicit action), and in redis mode the
-// streams are not trimmed here (XTRIM is a Redis-side policy).
+// newPruneCmd is `worker prune`: eventbus.PruneSchema per bounded context.
+// Poison tables are not pruned (poison drop is the explicit action), and in
+// redis mode the streams are not trimmed here (XTRIM is a Redis-side policy).
 func newPruneCmd(load func() (*config.AppConfig, error)) *cobra.Command {
 	var (
 		olderThan  time.Duration
@@ -30,25 +28,25 @@ func newPruneCmd(load func() (*config.AppConfig, error)) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "prune [<bc>] --older-than <duration>",
-		Short: "delete acknowledged outbox rows and consumed inbox rows older than a duration",
-		Long: `Delete, per bounded context, the rows nothing will read again:
+		Short: "prune outbox and inbox rows older than a duration",
+		Long: `Delete, per bounded context:
 
-  <bc>.events_<topic>  rows older than --older-than that EVERY consumer group with a
-                       cursor on the table has acknowledged (in redis mode that is the
-                       forwarder's cursor). A table no group has a cursor on is skipped
-                       unless --unconsumed: with no cursor nothing proves it was read.
+  <bc>.events_<topic>  rows older than --older-than that are at or before every
+                       remaining consumer group's cursor on the table. A table no
+                       group has a cursor on is skipped unless --unconsumed: with no
+                       cursor nothing proves it was read.
   <bc>.inbox           consumed message ids older than --older-than, except ids still
-                       parked in any poison table (poison requeue republishes a message
+                       parked in a poison table (poison requeue republishes a message
                        under its original id; the inbox row is what keeps a BC that
                        already consumed it from doing so again).
 
-A row stays as long as ONE group with a cursor has not read it: the NOTE column lists
-every group with unread rows and the age of its oldest one — "held back by" when that
-age is past --older-than (it really keeps rows from going), "behind" when younger (a
-live group between two polls is normal there). A group that will never run again (an E2E run
-against this database, a renamed worker.consumer_group, a BC group from before the
-broker moved to redis) is removed with --forget-group <name>; if it ever comes back it
-starts over as a new group (worker.start_from).
+A row stays while it is past the cursor of ONE group: the NOTE column lists the
+groups with rows past their cursor and the age of the oldest one — "held back by"
+when that age is past --older-than (it really keeps rows from going), "behind" when
+younger (a live group between two polls is normal there). A group that will never
+run again (an E2E run against this database, a renamed worker.consumer_group, a BC
+group from before the broker moved to redis) is removed with --forget-group <name>;
+if it ever comes back it starts over as a new group (worker.start_from).
 
 Poison tables are never pruned here (see poison drop). Durations are Go syntax:
 720h = 30 days. Start with --dry-run.`,
@@ -74,7 +72,7 @@ Poison tables are never pruned here (see poison drop). Durations are Go syntax:
 	cmd.Flags().DurationVar(&olderThan, "older-than", 0, "keep rows younger than this (required; Go duration, e.g. 720h)")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "count what would be deleted, delete nothing")
 	cmd.Flags().BoolVar(&unconsumed, "unconsumed", false, "also prune topic tables no consumer group has a cursor on")
-	cmd.Flags().IntVar(&batch, "batch", 10000, "rows per DELETE statement")
+	cmd.Flags().IntVar(&batch, "batch", 10000, "rows per DELETE statement on the outbox tables")
 	cmd.Flags().StringArrayVar(&forget, "forget-group", nil, "delete this consumer group's cursors first (repeatable); it no longer holds rows back")
 	_ = cmd.MarkFlagRequired("older-than")
 
@@ -107,7 +105,7 @@ func prune(c context.Context, db *gorm.DB, bcs []string, opts eventbus.PruneOpti
 	return nil
 }
 
-// note is the NOTE column of one topic table: why it was skipped, which
+// note is the NOTE column of one table: why it was skipped, which
 // groups were forgotten, which hold prunable rows back (oldest unread past
 // --older-than) and which are merely behind.
 func note(res eventbus.PruneResult, opts eventbus.PruneOptions) string {

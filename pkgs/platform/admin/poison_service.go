@@ -1,9 +1,9 @@
 // Package admin is the operator surface of the platform, served by apps/rpc
 // next to the bounded contexts' services: admin.v1.AdminService over the
-// poison queues of every BC the server hosts (platform/eventbus). It is not a
-// BC — it has no domain — so it is a thin handler over the eventbus
-// functions. Who may call it is declared in its proto (the platform.admin
-// permission) and enforced by the server's interceptors.
+// poison queues of the hosted bounded contexts that register a poison schema
+// (platform/eventbus). It is not a BC — it has no domain — so it is a thin
+// handler over the eventbus functions. Who may call it is declared in its
+// proto (the platform.admin permission).
 package admin
 
 import (
@@ -24,8 +24,8 @@ const defaultLimit = 50
 
 var _ adminv1connect.AdminServiceHandler = (*PoisonService)(nil)
 
-// PoisonService serves AdminService. schemas are the BCs whose poison tables
-// exist (apps/rpc lists them); a nil db (no database configured) answers
+// PoisonService serves AdminService. schemas are the BCs that register a
+// poison schema (apps/rpc lists them); a nil db (no database configured) answers
 // every call that reaches it with FailedPrecondition.
 type PoisonService struct {
 	db      *gorm.DB
@@ -109,8 +109,8 @@ func (h *PoisonService) DropPoison(c context.Context, req *adminv1.DropPoisonReq
 	return &adminv1.DropPoisonResponse{Count: n}, nil
 }
 
-// Prune is `worker prune` over RPC (eventbus.PruneSchema per BC). Every
-// hosted BC's poison table protects the inbox rows, whichever BC is pruned.
+// Prune is `worker prune` over RPC (eventbus.PruneSchema per BC). The poison
+// tables of all of h.schemas protect the inbox rows, whichever BC is pruned.
 // No transaction here on purpose: each DELETE batch commits on its own.
 func (h *PoisonService) Prune(c context.Context, req *adminv1.PruneRequest) (*adminv1.PruneResponse, error) {
 	if err := h.requireDB(); err != nil {

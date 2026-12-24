@@ -28,7 +28,7 @@ var schemas = []string{
 }
 
 // newPoisonCmd is `worker poison`: list / show / requeue / drop the messages
-// a BC's handlers gave up on after every retry (<bc>.events_poison). Rows are
+// a BC's handlers gave up on after retries (<bc>.events_poison). Rows are
 // addressed by offset (the first column of list); a message poisoned twice
 // is two rows. Arguments are validated before any database is opened; the
 // commands are one-shot operator actions and share nothing with the router.
@@ -37,7 +37,7 @@ func newPoisonCmd(load func() (*config.AppConfig, error)) *cobra.Command {
 		Use:   "poison",
 		Short: "operate a bounded context's poison queue",
 		Long: `Operate a bounded context's poison table (<bc>.events_poison): the messages
-its handlers gave up on after every retry. Needs postgres.url.
+its handlers gave up on after retries. Needs postgres.url.
 
 Rows are addressed by offset (the first column of list); a message poisoned
 twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
@@ -48,7 +48,7 @@ twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
 	var limit int
 	list := &cobra.Command{
 		Use:   "list [<bc>]",
-		Short: "parked messages of one BC, or of every BC (oldest first)",
+		Short: `parked messages of one BC, or of every BC in "poison --help" (ascending offset order per BC)`,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bcs := schemas
@@ -107,10 +107,9 @@ twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
 	requeue := rowsCmd("requeue", "publish parked messages back to the topic they came from and unpark them",
 		`Publish the rows back to the topic each was consumed from (its topic_poisoned
 metadata), with the same message id and the poison metadata removed, and delete
-them from the poison table in the same transaction. The message lands in the
-topic's outbox table like any other publish, so every consumer group behind the
-topic — including the Redis forwarder — handles it again; if it fails again it
-is parked again. "all" = every row.`, "requeued", eventbus.Requeue)
+them from the poison table in the same transaction. The topic is shared: every
+consumer group behind it may receive them again, not only the one that failed.
+"all" = every row.`, "requeued", eventbus.Requeue)
 	drop := rowsCmd("drop", "delete parked messages for good", `Delete the rows. "all" = every row.`, "dropped", eventbus.Drop)
 
 	poison.AddCommand(list, show, requeue, drop)
@@ -209,7 +208,7 @@ func showPoison(c context.Context, db *gorm.DB, bc string, offset int64, out io.
 		_, _ = fmt.Fprintf(out, "  %s: %s\n", k, m.Metadata[k])
 	}
 	// Payload is the topic's proto message; the worker has no generic decoder,
-	// so it is printed raw for `buf convert` / protoc --decode.
+	// so it is printed undecoded (base64) for `buf convert` / protoc --decode.
 	_, _ = fmt.Fprintf(out, "payload:   %d bytes (base64)\n  %s\n", len(m.Payload), base64.StdEncoding.EncodeToString(m.Payload))
 
 	return nil
