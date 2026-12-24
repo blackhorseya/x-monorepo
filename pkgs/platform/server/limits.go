@@ -18,8 +18,9 @@ import (
 
 // x-error-codes of the limit interceptors.
 const (
-	// TimeoutCode: the RPC ran past http.timeout (or the client's own
-	// deadline); whatever the use case did was rolled back by its context.
+	// TimeoutCode: set by the timeout interceptor on an RPC that failed past its
+	// deadline (http.timeout, or the client's shorter one); whatever the use case
+	// did was rolled back by its context.
 	TimeoutCode = "request.timeout"
 	// RateLimitedCode: no token in the bucket; Retry-After says when.
 	RateLimitedCode = "request.rate_limited"
