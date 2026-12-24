@@ -31,9 +31,8 @@ func RequestID(c context.Context) string {
 }
 
 // NewMetaInterceptor assigns a request id: the client's X-Request-Id when it is
-// non-empty and at most maxRequestIDLen bytes, else a fresh UUID v7 (a call it
-// cannot generate one for fails as Internal, without either header). It keeps the id
-// in the context for logging and sets it as X-Request-Id on the response,
+// non-empty and at most maxRequestIDLen bytes, else a fresh UUID v7. It keeps
+// the id in the context for logging and sets it as X-Request-Id on the response,
 // success or error, plus X-Trace-Id when the span context is valid. Place it
 // after otelconnect so the span exists.
 //

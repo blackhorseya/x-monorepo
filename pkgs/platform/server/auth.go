@@ -90,7 +90,7 @@ type apiKey struct {
 // only says `unauthenticated` for both, hence this counter. `method` is which
 // credential header was sent (api_key / jwt / none) — never who.
 const (
-	ResultOK        = "ok"        // credential verified, principal in the context
+	ResultOK        = "ok"        // credential verified
 	ResultPublic    = "public"    // method declared public, nothing checked
 	ResultAnonymous = "anonymous" // no credential, optional mode: runs anonymous
 	ResultMissing   = "missing"   // no credential, required mode: Unauthenticated
@@ -112,8 +112,8 @@ const (
 // the credential resolves to a principal, it goes into the context, into the
 // request logger as `sub` (use-case lines), onto the rpc access line (see
 // NewLoggingInterceptor) and, when there is a trace, onto the span (enduser.id,
-// enduser.roles) — the audit trail across Loki and Tempo. Names and credentials
-// are never recorded. Every decision is counted on mp's
+// enduser.roles) — the audit trail across Loki and Tempo. Principal.Name and
+// credentials are never recorded. Every decision is counted on mp's
 // auth.decisions{result, method} (see the Result* constants).
 func NewAuthInterceptor(cfg config.Auth, mp metric.MeterProvider, resolver CredentialResolver, oidcAuth OIDCAuth) (connect.ServerInterceptor, error) {
 	interceptor, _, err := newAuthInterceptor(cfg, mp, resolver, oidcAuth)
