@@ -96,7 +96,7 @@ type LagOptions struct {
 // periodic reader, or a Prometheus scrape):
 //
 //	eventbus.consumer.lag{topic, consumer_group, broker}         the group's backlog (Postgres and Redis measure it as below)
-//	eventbus.consumer.oldest_age{topic, consumer_group, broker}  seconds since the oldest of them was written
+//	eventbus.consumer.oldest_age{topic, consumer_group, broker}  seconds since the oldest message in it was written
 //	eventbus.poison.messages{topic}                               rows parked on a poison topic (never consumed)
 //
 // and the retention state of the tables `worker prune` manages:
