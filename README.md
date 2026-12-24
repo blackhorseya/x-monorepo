@@ -206,20 +206,19 @@ x-brain pitfall `best-effort-publish-loses-one-shot-events`：「存完再 best-
 - Topic → table：`<bc>.v1.<Event>` → `<bc>.events_v1_<event>`（+ `_offsets`），第一段就是 BC，**DDL 由該 BC 的 migration 出**，
   service 不在啟動時建表；`InitializeSchema` 關閉。新 topic = 新 migration。
 - 語意：at-least-once。handler 回 `eventbus.ErrDrop`（壞 payload、domain 說不行）= ack 不重試也不進 poison；
-  其他 error → Retry（3 次、指數退避）→ `<bc>.poison` 表（`events_poison`）。
+  其他 error → Retry（3 次、指數退避）→ `<bc>.events_poison` 表（topic `<bc>.poison`）。
 - 冪等有兩層：**inbox**（`<bc>.inbox` 表，`usecasex.Idempotent` 在 `decorateTx` 的 transaction 之內把 message id 記進去，重送（broker at-least-once、
   `poison requeue`、ack 遺失）在載入任何 aggregate 之前就以 `message.duplicate` drop；失敗的 attempt 連記錄一起 rollback，retry 會重記）
   加上 domain 狀態機（重送的事件碰到已經轉移過的 aggregate，由 domain 擋下）。
   沒 DB（in-memory）時沒有 inbox：GoChannel 本來就 at most once。
 - **Retention**：outbox 表與 inbox 表都只會長，`task prune -- --older-than 720h [--dry-run] [--unconsumed] [<bc>]`（`worker prune`）刪掉
-  (1) 比 `--older-than` 老、且**每個**有 cursor 的 consumer group 都 ack 過的 outbox 列（判斷式就是 lag gauge / subscriber「還沒讀」的反面；
-  redis 模式下 cursor 是 forwarder 的）——沒有任何 group 有 cursor 的表（只發不收的 topic、worker 從沒跑過）預設跳過，`--unconsumed` 才清；
-  (2) 比 `--older-than` 老的 inbox 列，但任何 BC 的 poison 表還停著的 message id 留著（requeue 用原 id 重發，inbox 列是擋重做的憑據）。
-  一列只要還有**一個**有 cursor 的 group 沒讀就留著，NOTE 欄列出每個還有未讀列的 group、幾列、最老一列多老——到 retention 的是 `held back by`（真的擋住 prune），還沒到的是 `behind`（live group 兩次 poll 之間也會短暫出現；stale group 不用等到 retention 就看得到，和 held gauge / alert 同步）；不會再跑的 group（對這個 DB 跑過的 E2E 留下的 `test-*`、
+  (1) 比 `--older-than` 老、且位置在**每個**剩下的 consumer group cursor 之前或等於它的 outbox 列——沒有任何 group 有 cursor 的表（只發不收的 topic、worker 從沒跑過）預設跳過，`--unconsumed` 才清；
+  (2) 比 `--older-than` 老的 inbox 列，但有登記的 schema 的 poison 表還停著的 message id 留著（requeue 用原 id 重發，inbox 列是擋重做的憑據）。
+  一列只要還在任**一個** group 的 cursor 之後就留著，NOTE 欄摘要還有未讀列的 group、幾列、最老一列多老——到 retention 的是 `held back by`（真的擋住 prune），還沒到的是 `behind`（live group 兩次 poll 之間也會短暫出現）；不會再跑的 group（對這個 DB 跑過的 E2E 留下的 `test-*`、
   改過名的 `worker.consumer_group`、broker 改 redis 前的 BC group）用 `--forget-group <name>` 先刪掉它的 cursor（真回來就當新 group，照 `worker.start_from`）。
   poison 表不在此列（`poison drop` 才是）；redis stream 的修剪是 Redis 端的 XTRIM 政策。先 `--dry-run` 看數字再跑。
   同一件事也有 RPC：`AdminService.Prune`（`older_than` / `dry_run` / `unconsumed` / `forget_groups` / `batch_size`，回每張表的列數、skipped 原因、
-  擋住的 group `blockers`）——alert 響了之後不用進 pod：dry run 看 `blockers`、填 `forget_groups`、再跑。它跑在 `http.timeout` 底下，
+  落後的 group `blockers`）——alert 響了之後不用進 pod：dry run 看 `blockers`、填 `forget_groups`、再跑。它跑在 `http.timeout` 底下，
   所以是 dry-run / forget-group / 例行小量的入口；第一次清大 backlog 用 CLI / CronJob（逾時只是回應掉了，已刪的 batch 都已 commit，重跑無害）。
 - Poison / prune 操作面有兩個入口，底層同一組 `eventbus.ListPoison / Requeue / Drop / PruneSchema`：
   **RPC** `admin.v1.AdminService`（`protos/admin/v1`，platform 的 contract，不屬於任何 BC；`pkgs/platform/admin` 是 handler，

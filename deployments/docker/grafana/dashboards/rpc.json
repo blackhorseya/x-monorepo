@@ -725,7 +725,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "eventbus_outbox_rows: rows per outbox table; eventbus_outbox_held: the ones some consumer group with a cursor has not acked yet (prune keeps them at any age \u2014 a held line that never drops is a group nobody runs any more). eventbus_inbox_rows: consumed message ids per BC. All per replica: max, never sum.",
+      "description": "eventbus_outbox_rows: rows per outbox table; eventbus_outbox_held: the ones some consumer group's cursor has not passed (prune keeps them at any age \u2014 a held line that never drops points at a group nobody runs any more). eventbus_inbox_rows: consumed message ids per BC. All per replica: max, never sum.",
       "gridPos": {
         "x": 0,
         "y": 32,
@@ -785,7 +785,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "eventbus_outbox_oldest_age_seconds / eventbus_inbox_oldest_age_seconds: how old the oldest row still in the table is \u2014 past the retention prune runs with means prune is not running or cannot delete. eventbus_outbox_oldest_held_age_seconds: the oldest row a group has not acked; growing for days while consumer lag stays low means a stale consumer group (worker prune --dry-run names it; --forget-group).",
+      "description": "eventbus_outbox_oldest_age_seconds / eventbus_inbox_oldest_age_seconds: how old the oldest row still in the table is \u2014 past the retention prune runs with means prune is not running or cannot delete. eventbus_outbox_oldest_held_age_seconds: the oldest row some group's cursor has not passed; growing for days while consumer lag stays low points at a stale consumer group (worker prune --dry-run names it; --forget-group).",
       "gridPos": {
         "x": 12,
         "y": 32,

@@ -78,8 +78,8 @@ groups:
         annotations:
           summary: "oldest unacked message on {{ $labels.topic }} for {{ $labels.consumer_group }} is {{ $values.A }}s old"
           description: >-
-            eventbus_consumer_oldest_age_seconds has been above 10 minutes for 5 minutes: the group is not making
-            progress on this topic. Check the worker is running and healthy, then its logs for the handler
+            eventbus_consumer_oldest_age_seconds has been above 10 minutes for 5 minutes: the oldest message of the group's
+            backlog on this topic has waited that long. Check the worker is running and healthy, then its logs for the handler
             (one "message" line per attempt) — a message that keeps failing is retried then parked on the poison
             table, so a *stuck* head usually means the subscriber itself is blocked (DB / Redis connectivity).
           __dashboardUid__: x-monorepo-rpc
@@ -113,7 +113,7 @@ groups:
         annotations:
           summary: "{{ $values.A }} message(s) parked on {{ $labels.topic }}"
           description: >-
-            A handler gave up on these after every retry; nothing consumes the poison table, so the alert stays
+            A handler gave up on these after retries; nothing consumes the poison table, so the alert stays
             until an operator acts: `task poison -- list` (or `worker poison list` in the image) shows them with
             the last error, `show <bc> <offset>` the payload, then `requeue` (after the fix) or `drop`.
           __dashboardUid__: x-monorepo-rpc
@@ -150,14 +150,14 @@ groups:
           description: >-
             The oldest row still in the table is older than 45 days (1.5× the `task prune -- --older-than 720h`
             example — set this to 1.5× whatever your prune job uses). Either prune is not scheduled, or it runs and
-            cannot delete: `task prune -- --older-than 720h --dry-run` says which, its NOTE column lists the consumer
-            groups with unread rows ("held back by" = past the retention); so does the `blockers` of a dry run of `AdminService.Prune`
+            cannot delete: `task prune -- --older-than 720h --dry-run` says which, its NOTE column summarizes the consumer
+            groups with unread rows ("held back by" = past the retention); the `blockers` of a dry run of `AdminService.Prune` list them all
             (`/api/admin.v1.AdminService/Prune` with `dry_run: true` and `bounded_context: <schema>`, the part of the table
             name before the dot). A poison row's inbox id is kept on purpose (it can be requeued any time).
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 
-      # Rows are held back by a consumer group that is not making progress — while the lag rules above only
+      # Rows are held back by a consumer group whose cursor is behind — while the lag rules above only
       # watch the groups this worker is configured with, this one sees every cursor in the offsets table,
       # so a group from a renamed worker.consumer_group or an E2E run shows up here and nowhere else.
       - uid: x-monorepo-eventbus-held
@@ -185,14 +185,14 @@ groups:
         execErrState: Error
         labels: { severity: warning, service: worker }
         annotations:
-          summary: "a consumer group has not acked a {{ $values.A }}s old row on {{ $labels.table }}"
+          summary: "a consumer group's cursor has not passed a {{ $values.A }}s old row on {{ $labels.table }}"
           description: >-
             Some consumer group's cursor on this table is more than a day behind, so prune keeps everything after
-            it. If "Eventbus consumer stalled" is not firing, the group is one no worker runs any more (an old
+            it. If "Eventbus consumer stalled" is not firing, the group is likely one no worker runs any more (an old
             worker.consumer_group, a `test-<ts>.*` group from an E2E run): `task prune -- --older-than 720h --dry-run`
-            lists in NOTE every group with unread rows and the age of its oldest one — the stale group is the one
+            summarizes in NOTE the groups with unread rows and the age of each one's oldest — the stale group is the one
             days behind, under "held back by" once past the retention, "behind" before that — then
-            `--forget-group <name>` deletes its cursor so the rows become prunable
+            `--forget-group <name>` deletes its cursor so it no longer holds rows back
             (or `AdminService.Prune` with `forget_groups: [<name>]`, `dry_run: true` first).
             If it is a live group, fix consumption first — forgetting a live group makes it restart from
             worker.start_from.
