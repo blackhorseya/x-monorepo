@@ -4,14 +4,14 @@
 
 ## Error codes：`x-error-code` 總表
 
-失敗的 RPC 都帶 Connect code（HTTP status 由它決定）；多數另帶 header `x-error-code`，client 有它就用它判斷。沒有 `x-error-code` 的兩種情況（`INTERNAL`、connect 函式庫自己擋下的請求）見下文。
+進到 interceptor chain 的失敗呼叫都帶 Connect code（Connect 協定下 HTTP status 由它決定）；多數另帶 header `x-error-code`，client 有它就用它判斷。沒有 `x-error-code` 的兩種情況（`INTERNAL`、connect 函式庫自己擋下的請求）見下文。下面總表的 RPC 錯誤碼只出現在進了 chain 的呼叫上。
 來源三種：**platform interceptor**（`request.*` / `auth.*`）、**admin**（`admin.*`，`pkgs/platform/admin` 自己設）、**domain error**
 （`kernel.NewError(kind, code, msg)`，`server.ToConnectError` 依 `Kind` 映射：InvalidArgument → `INVALID_ARGUMENT`、NotFound → `NOT_FOUND`、
 FailedPrecondition → `FAILED_PRECONDITION`、Conflict → `ALREADY_EXISTS`、PermissionDenied → `PERMISSION_DENIED`；其他 → `INTERNAL`，**沒有** `x-error-code`，訊息固定 `internal error`）。
 connect 函式庫自己擋下的請求沒有 `x-error-code`，分兩種，差在 interceptor chain 有沒有跑：
 
 - **進了 chain 才失敗**：body 解不開是 `INVALID_ARGUMENT`，單則訊息超過 4 MiB 讀取上限是 `RESOURCE_EXHAUSTED`（`pkgs/platform/server/decode_test.go`、`readlimit_test.go`）。回應帶 `X-Request-Id`（開了 tracing 另有 `X-Trace-Id`），也有 `rpc` access log。
-- **進 chain 之前就被協定層結束**：interceptor 加的東西（`x-error-code`、`X-Request-Id`、`X-Trace-Id`、`rpc` access log、span 等）都不會有。例如呼叫實作前 deadline 就已到期（`Connect-Timeout-Ms: 0`，回 `DEADLINE_EXCEEDED`）。
+- **進 chain 之前就被協定層結束**：interceptor 加的東西（`x-error-code`、`X-Request-Id`、`X-Trace-Id`、`rpc` access log、span 等）都不會有。例如呼叫實作前 deadline 就已到期（`Connect-Timeout-Ms: 0`，回 `DEADLINE_EXCEEDED`）。有些只有 HTTP status，連 Connect code 都沒有（例如不支援的 `Content-Type` 回 415）。
 
 加新的 domain error 就在該 aggregate 的 `errors.go` 加一行，前綴 = aggregate 名（跨 aggregate 的 BC 層規則用 BC 名）；template 目前沒有 BC，所以表裡只有 platform 與 kernel 的碼；這張表是手寫的，改了記得同步。
 

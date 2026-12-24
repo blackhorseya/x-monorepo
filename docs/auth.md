@@ -153,7 +153,7 @@ service OrderService {
 | `optional` | 放行 | `UNAUTHENTICATED` / `auth.unauthenticated`（authorization interceptor） | `PERMISSION_DENIED` / `auth.permission_denied` | 放行 |
 | `required` | 放行 | `UNAUTHENTICATED` / `auth.unauthenticated`（auth interceptor 先擋） | `PERMISSION_DENIED` / `auth.permission_denied` | 放行 |
 
-`auth.mode: off` 時不掛 authorization interceptor，所有方法放行（表的第一列），context 裡沒有種類，對宣告與登記的啟動檢查照跑。以下各條描述 `optional`／`required`，也就是 interceptor 有掛上時。
+`auth.mode: off` 時不掛 authorization interceptor，所有方法放行（表的第一列），context 裡沒有種類，對宣告與登記的啟動檢查照跑。以下各條描述 `optional`／`required`，也就是 interceptor 有掛上時。表與各條講的是進了 interceptor chain 的呼叫；在那之前就被協定層結束的見 [error-codes.md](error-codes.md)。
 
 - 沒有 principal（`IsAnonymous`）也沒有外部身分的呼叫，在非公開方法上是 `UNAUTHENTICATED`。
 - OIDC 未綁定的身分（`AllowsUnbound` 放行、沒有 principal）：`classify` 回傳的種類符合某一條只寫 `kind` 的條件才放行；它不持有任何權限。不符合是 `PERMISSION_DENIED`。template 的 `classify` 不給它種類，所以在非公開方法上被拒。
