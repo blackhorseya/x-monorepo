@@ -39,7 +39,7 @@ Alert rules 也從 repo provision（`deployments/docker/grafana/provisioning/ale
 | Eventbus consumer stalled | `eventbus_consumer_oldest_age_seconds` > 600 持續 5m | 該 group 最老的待處理訊息等超過 10 分鐘。可能原因包括消費停了（worker 沒在跑、連不到 DB / Redis）、handler 慢或在重試、舊積壓還在消化；要分辨，看 worker 是否在跑、`message` log、cursor 有沒有前進 |
 | Eventbus poison messages | `eventbus_poison_messages` > 0 持續 1m | 有訊息停在 poison 表，`task poison -- list` 看、`requeue` / `drop` 解，alert 隨 gauge 歸零 |
 | Eventbus retention overdue | `eventbus_outbox_oldest_age_seconds` / `eventbus_inbox_oldest_age_seconds` > 45d 持續 1h | 最老一列超過 45 天。可能原因包括 prune job 沒排或失敗、有 group 的 cursor 還沒越過、表上沒有任何 cursor（沒帶 `--unconsumed` 會跳過）、inbox id 因 poison 列保留、job 用了更長的 `--older-than`；要分辨，看 job 最後一次執行與它帶的 `--older-than`、`task prune -- --older-than 720h --dry-run` 的每表結果（`AdminService.Prune` dry run 的 `blockers` 列出全部落後的 group）；inbox 表再看 `task poison -- list -n 0`（停在 poison 的 id，inbox 列會保留，dry run 不算它）。閾值設成 prune retention 的 1.5× |
-| Eventbus rows held by a stale consumer group | `eventbus_outbox_oldest_held_age_seconds` > 1d 持續 30m | 有 group 的 cursor 沒越過一天以前寫入的列。可能原因包括沒人跑的 group（舊 `worker.consumer_group`、E2E 的 `test-<ts>.*`）、停住或仍在消化舊積壓的 live group、長時間未結束的寫入交易；要分辨，看 `AdminService.Prune` dry run 的 `blockers`、該 group 有沒有 worker 在跑、cursor 有沒有前進、`pg_stat_activity`。確定不會再跑的 group 才用 `--forget-group` / `forget_groups`（要連同必填的 `--older-than` / `older_than`）刪掉它的 cursor |
+| Eventbus rows held by a stale consumer group | `eventbus_outbox_oldest_held_age_seconds` > 1d 持續 30m | 有 group 的 cursor 沒越過一天以前寫入的列。可能原因包括沒人跑的 group（舊 `worker.consumer_group`、E2E 的 `test-<ts>.*`）、停住或仍在消化舊積壓的 live group、長時間未結束的寫入交易；要分辨，看 `AdminService.Prune` dry run 的 `blockers`、該 group 有沒有 worker 在跑、cursor 有沒有前進、`pg_stat_activity`。移除不會再跑的 group 見下方「移除不會再跑的 consumer group」 |
 | Eventbus metrics absent | `absent(eventbus_consumer_lag)` 持續 10m | 沒有 `eventbus_consumer_lag` series。可能原因包括 worker 沒在跑、OTLP export 沒到 collector、worker 沒註冊任何 consumer、lag 查詢失敗；要分辨，看 worker 程序、`otel.endpoint`、BC 有沒有 consumer、worker log |
 | Auth credential rejections | `rate(auth_decisions_total{result="invalid"}[5m])` > 1/s 持續 5m（by `method`） | 有人在猜 key / 重放 token，或 key 換了 client 還送舊的；Loki `{service_name="rpc"} \| code="unauthenticated"` 看是哪個 procedure、request id（credential 本身不記）。rate limit 在 auth 外層，洪水先被擋 |
 | Auth permission denied | `rate(rpc_server_call_duration_seconds_count{rpc_response_status_code="permission_denied"}[5m])` > 0.1/s 持續 10m（by `rpc_method`） | 驗過身分但 role 不夠（`auth.permission_denied`）：access line 有 `sub`，是正當 operator 就補 role（`name=key:role` / JWT `roles`），不是就是在摸 admin surface |
@@ -54,6 +54,33 @@ notification policy 由部署環境依 `severity` label 自己接（Grafana → 
 Retention 預設 72h（compose 的 `LGTM_RETENTION`，透過 image 的 `LOKI/TEMPO/PROMETHEUS_EXTRA_ARGS` 下 flag；Pyroscope v2 storage
 還沒有時間型 retention）。Loki 突然沒 log 但 metrics / traces 正常，先看 `podman machine ssh df -h /`：VM 磁碟快滿時 Loki 的
 WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_disk_full_failures_total`），跟 app 無關，`podman system prune` 就好。
+
+## 移除不會再跑的 consumer group
+
+沒有「只刪 cursor」的操作：`--forget-group`（RPC 的 `forget_groups`）是一次完整 prune 的一部分。
+
+- 範圍內逐張 topic 表：先刪掉該 group 在這張表的 cursor，再刪比 `--older-than` 老、且每個剩下的 cursor 都已越過（或停在該列）的列。
+  之後刪比 `--older-than` 老的 inbox 列，有登記的 schema 的 poison 表還停著的 id 保留。
+- 省略 `<bc>`（RPC 的 `bounded_context` 留空）時，範圍是所有登記的 schema。
+- 沒有任何 cursor 的表會跳過（包括這次剛刪掉最後一個 cursor 的表），除非帶 `--unconsumed`。
+- 只用在不會再跑的 group：同名 group 之後再啟動會當成新 group，從 `worker.start_from` 開始。
+
+步驟：
+
+1. 帶 `<bc>` 和自己的保留期間（下面的 720h = `2592000s` 只是例子）跑 dry run，它不刪任何東西：
+
+   ```bash
+   task prune -- --older-than 720h --forget-group <group> --dry-run <bc>
+   ```
+
+   RPC 是 `POST /api/admin.v1.AdminService/Prune`：
+
+   ```json
+   {"bounded_context":"<bc>","older_than":"2592000s","dry_run":true,"forget_groups":["<group>"]}
+   ```
+
+2. 核對每張表的筆數，以及 NOTE 的 `would forget` 與跳過原因（RPC 是 `rows`、`forgotten`、`skipped`）。
+3. 每一項都接受，才拿掉 CLI 指令的 `--dry-run` 再跑；有一項不接受就停在 dry run。
 
 ## Worker 輪詢間隔（`worker.poll_interval`）
 
@@ -179,7 +206,7 @@ README 的 server / Events 節講的「部署要配合的行為」寫成算式�
 | rpc Deployment | liveness `/api/healthz`、readiness `/api/readyz`；`rpc.shutdown.{delaySeconds,timeoutSeconds}` 變成 `APP_HTTP_SHUTDOWN_*`，`terminationGracePeriodSeconds = delay + timeout + graceMargin`，`readiness.periodSeconds > delaySeconds` 直接 render 失敗。image 是 distroless 沒 shell，所以沒有 `preStop: sleep`——app 自己的 `shutdown_delay` 就是那個 sleep。 |
 | worker Deployment | **沒有 probe**（worker 沒 HTTP server；起不來會 exit 非 0 由 Deployment 重啟，健康看 `eventbus_*` gauge 與 alert）；`terminationGracePeriodSeconds` 預設 30，< 19 render 失敗 |
 | migrate Job | `pre-install,pre-upgrade` hook 跑 `migrate up`：新 code 不會先於新 schema 起來。只在 `migrate.enabled` 且設了 overlay 時 render（Postgres URL 從 overlay 來）；沒設 overlay 就跳過。hook 只掛 overlay、只設 `APP_CONFIG_OVERLAY`，不掛 ConfigMap。hook 在 chart 自己建的 ServiceAccount 出現之前就跑，CSI provider 又以 pod 的 ServiceAccount 向雲端認證，所以設了 overlay 時 `serviceAccount.create` 必須是 `false`、`serviceAccount.name` 指到預先建好的 ServiceAccount，不符合就在 render 時失敗；所有 workload（含 hook）都用它 |
-| prune CronJob | `worker prune --older-than <prune.olderThan>`（預設 720h、每天一次、`concurrencyPolicy: Forbid`）；`prune.forgetGroups` 對應 `--forget-group`。alert「retention overdue」的 45d 是 720h 的 1.5×，改一個要一起改 |
+| prune CronJob | `worker prune --older-than <prune.olderThan>`（預設 720h、每天一次、`concurrencyPolicy: Forbid`）；`prune.forgetGroups` 對應 `--forget-group`（設之前先看「移除不會再跑的 consumer group」）。alert「retention overdue」的 45d 是 720h 的 1.5×，改一個要一起改 |
 | auth.oidc（`config.auth.oidc`） | 外部 OIDC token verifier 的 values，原樣進 ConfigMap：`enabled`（預設 `false`，關著時不做 OIDC 語意驗證、不建 verifier）、`issuers[]`（`issuer` https、`audience`＝我們的 client id、`mapping` `bound`\|`auto_provision`、dev 才用的 `allow_insecure_issuer`）。**chart 不含 IdP**——Keycloak / Auth0 / Entra 自備；`auth.jwt` 也有設時，`auth.jwt.issuer` 要釘住且不得等於任一 OIDC issuer，否則 Pod 起不來。list 不能用 env 覆蓋，只能寫在 values。**template 的 rpc 沒有接 `server.ExternalIdentityResolver`，`enabled: true` 會在啟動時被拒絕**（見 chart 0.3.79 的 upgrade notes）；要用就自己實作並在 `apps/rpc` 的 wire 接上，契約見 [auth.md](auth.md) |
 | HPA / PDB / Ingress | rpc：CPU HPA（開了就不 render `replicas`、要有 `resources.requests.cpu`）、PDB 只在可能 >1 replica 時 render、Ingress 走 HTTP/1.1（Connect / gRPC-Web），原生 gRPC 要另外 h2c |
 | ServiceMonitor（`rpc.serviceMonitor.enabled`，預設 off） | Prometheus Operator 抓 rpc Service 的 `http` port、path `/api/metrics`（gin route，auth 開著也不擋）；operator 靠 label 選 ServiceMonitor，`serviceMonitor.labels` 放它要的（kube-prometheus-stack 是 `release: <name>`）。只管 rpc——worker 沒 HTTP server，它的 metrics 只能走 `config.otel.endpoint` |

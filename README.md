@@ -215,10 +215,10 @@ x-brain pitfall `best-effort-publish-loses-one-shot-events`：「存完再 best-
   (1) 比 `--older-than` 老、且位置在**每個**剩下的 consumer group cursor 之前或等於它的 outbox 列——沒有任何 group 有 cursor 的表（只發不收的 topic、worker 從沒跑過）預設跳過，`--unconsumed` 才清；
   (2) 比 `--older-than` 老的 inbox 列，但有登記的 schema 的 poison 表還停著的 message id 留著（requeue 用原 id 重發，inbox 列是擋重做的憑據）。
   一列只要還在任**一個** group 的 cursor 之後就留著，NOTE 欄摘要還有未讀列的 group、幾列、最老一列多老——到 retention 的是 `held back by`（真的擋住 prune），還沒到的是 `behind`（live group 兩次 poll 之間也會短暫出現）；不會再跑的 group（對這個 DB 跑過的 E2E 留下的 `test-*`、
-  改過名的 `worker.consumer_group`、broker 改 redis 前的 BC group）用 `--forget-group <name>` 先刪掉它的 cursor（真回來就當新 group，照 `worker.start_from`）。
+  改過名的 `worker.consumer_group`、broker 改 redis 前的 BC group）的移除是一次完整 prune，步驟見 [`docs/operations.md`](docs/operations.md)「移除不會再跑的 consumer group」。
   poison 表不在此列（`poison drop` 才是）；redis stream 的修剪是 Redis 端的 XTRIM 政策。先 `--dry-run` 看數字再跑。
   同一件事也有 RPC：`AdminService.Prune`（`older_than` / `dry_run` / `unconsumed` / `forget_groups` / `batch_size`，回每張表的列數、skipped 原因、
-  落後的 group `blockers`）——要刪不會再跑的 group 不用進 pod：dry run 看 `blockers`、填 `forget_groups`、再跑。它跑在 `http.timeout` 底下，
+  落後的 group `blockers`）。它跑在 `http.timeout` 底下，
   所以是 dry-run / forget-group / 例行小量的入口；第一次清大 backlog 用 CLI / CronJob（逾時只是回應掉了，已刪的 batch 都已 commit，重跑無害）。
 - Poison / prune 操作面有兩個入口，底層同一組 `eventbus.ListPoison / Requeue / Drop / PruneSchema`：
   **RPC** `admin.v1.AdminService`（`protos/admin/v1`，platform 的 contract，不屬於任何 BC；`pkgs/platform/admin` 是 handler，

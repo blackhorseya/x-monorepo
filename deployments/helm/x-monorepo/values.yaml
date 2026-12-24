@@ -274,10 +274,9 @@ migrate:
 # `worker prune --older-than <olderThan>`: prunes outbox and inbox rows older than this.
 # The "Eventbus retention overdue" alert
 # (deployments/docker/grafana/provisioning/alerting.yaml) fires at 45d = 1.5 × 720h: move both
-# together. Outbox rows past any remaining consumer group's cursor are kept. forgetGroups removes
-# the cursor of a group that will not run again (the blockers of an AdminService.Prune dry run list
-# the groups with unread rows). The same thing ad hoc, without kubectl: AdminService.Prune — dry
-# run, forget, small runs.
+# together. Outbox rows past any remaining consumer group's cursor are kept. Before setting
+# forgetGroups read "移除不會再跑的 consumer group" in docs/operations.md: it is a full prune, not a
+# cursor-only delete. Ad hoc, without kubectl: AdminService.Prune — dry run, small runs.
 prune:
   enabled: true
   schedule: "17 3 * * *"
