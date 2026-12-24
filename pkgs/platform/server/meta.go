@@ -37,8 +37,7 @@ func RequestID(c context.Context) string {
 // after otelconnect so the span exists.
 //
 // It is also where an error's metadata (WithMeta: x-error-code, Retry-After) becomes
-// response metadata, and where a plain error becomes Internal: a v2 transport sends only
-// a *connect.Error, anything else would reach the client as Unknown without a message.
+// response metadata, and where a plain error becomes Internal.
 // Where the metadata goes follows v1: headers for a Connect unary RPC, trailers
 // otherwise (an error has no response headers of its own there).
 func NewMetaInterceptor() connect.ServerInterceptor {
