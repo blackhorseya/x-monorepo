@@ -25,13 +25,14 @@ provisioning 目錄，`deployments/docker/grafana/dashboards/*.json` 掛到 `/ot
 | Use cases | `usecase_duration_seconds` | 各 usecase 流量、非 `ok` 的 `kind`、p95 |
 | Worker — eventbus | `eventbus_consumer_lag`、`eventbus_consumer_oldest_age_seconds`、`eventbus_consumer_duration_seconds`、`eventbus_poison_messages` | worker 設定的 consumer group（含 forwarder）的 backlog 與最老訊息年齡、handler attempt/s（含 retry）、poison 表大小；`$service` 選 `worker` |
 | Worker — eventbus（第二排） | `eventbus_outbox_rows`、`eventbus_outbox_held`、`eventbus_inbox_rows`、`eventbus_outbox_oldest_age_seconds`、`eventbus_outbox_oldest_held_age_seconds`、`eventbus_inbox_oldest_age_seconds` | prune 管的表：大小、被 group 扣住的列、最老一列的年齡（超過 retention、held 年齡一直長的原因都不只一種，見下方 alert 表） |
+| （沒有 panel） | `eventbus_collect_failed` | 這一輪失敗的 eventbus 量測數，沒失敗與 idle worker 都是 0；給下方兩條 alert 用 |
 | HTTP routes | `http_server_request_duration_seconds`（otelgin） | `/api/*` 的 route / status、p95 |
 | Auth | `auth_decisions_total{result, method}`、`rpc_server_call_duration_seconds_count{rpc_response_status_code="permission_denied"}` | 每秒多少 ok / public / anonymous / missing / invalid，各用什麼 credential；被拒的三種（沒帶、帶錯、權限不夠）疊在一起看。counter，`sum` |
 | Go runtime | `go_goroutine_count`、`go_memory_used_bytes`… | OTel runtime instrumentation 的名字，OTLP 與 `/api/metrics` 相同。`/api/metrics` 用自建 registry，沒有 client_golang 的 `go_memstats_*`、`process_*` |
 | Logs | Loki `{service_name="$service"} \| severity_text=~"WARN\|ERROR"` | severity 是 structured metadata，要用 `\|` 不是 `\|=` |
 
 Alert rules 也從 repo provision（`deployments/docker/grafana/provisioning/alerting.yaml` → folder `x-monorepo`，每分鐘評估；group
-`worker-eventbus` 全部用 `max by`，gauge 是 per replica 不能 sum；group `rpc-auth` 讀 counter，跨 replica `sum`）：
+`worker-eventbus` 讀 gauge 值的規則用 `max`（gauge 是 per replica，不能 sum），「Eventbus metrics absent」只看 series 存不存在；group `rpc-auth` 讀 counter，跨 replica `sum`）：
 
 | rule | 條件 | 意思 / 怎麼處理 |
 |---|---|---|
@@ -40,11 +41,12 @@ Alert rules 也從 repo provision（`deployments/docker/grafana/provisioning/ale
 | Eventbus poison messages | `eventbus_poison_messages` > 0 持續 1m | 有訊息停在 poison 表，`task poison -- list` 看、`requeue` / `drop` 解，alert 隨 gauge 歸零 |
 | Eventbus retention overdue | `eventbus_outbox_oldest_age_seconds` / `eventbus_inbox_oldest_age_seconds` > 45d 持續 1h | 最老一列超過 45 天。可能原因包括 prune job 沒排或失敗、有 group 的 cursor 還沒越過、表上沒有任何 cursor（沒帶 `--unconsumed` 會跳過）、inbox id 因 poison 列保留、job 用了更長的 `--older-than`；要分辨，看 job 最後一次執行與它帶的 `--older-than`、`task prune -- --older-than 720h --dry-run` 的每表結果（`AdminService.Prune` dry run 的 `blockers` 列出全部落後的 group）；inbox 表再看 `task poison -- list -n 0`（停在 poison 的 id，inbox 列會保留，dry run 不算它）。閾值設成 prune retention 的 1.5× |
 | Eventbus rows held by a stale consumer group | `eventbus_outbox_oldest_held_age_seconds` > 1d 持續 30m | 有 group 的 cursor 沒越過一天以前寫入的列。可能原因包括沒人跑的 group（舊 `worker.consumer_group`、E2E 的 `test-<ts>.*`）、停住或仍在消化舊積壓的 live group、長時間未結束的寫入交易；要分辨，看 `AdminService.Prune` dry run 的 `blockers`、該 group 有沒有 worker 在跑、cursor 有沒有前進、`pg_stat_activity`。移除不會再跑的 group 見下方「移除不會再跑的 consumer group」 |
-| Eventbus metrics absent | `absent(eventbus_consumer_lag) and on() absent(go_goroutine_count{job="worker"})` 持續 10m | 沒有任何 `eventbus_consumer_lag`，也沒有 `job="worker"` 的 runtime 指標。可能原因包括 worker 沒在跑、`otel.endpoint` 沒設或 export 沒到 collector、指標收集出錯（eventbus gauge 查詢失敗時，該輪整個 worker 的指標都不匯出）、沒有 consumer 的 worker 用別的 service name 匯出；要分辨，看 worker 程序、`otel.endpoint`、worker 的 stderr 有沒有 `eventbus: …` 行（純文字，不是 JSON log）、`count by (job) (go_goroutine_count)` 對照 `otel.service_name`。規則認的 `job` 就是 `otel.service_name`，空值時是執行檔名：image 裡是 `app`，沒設 `APP_OTEL_SERVICE_NAME=worker`（Helm：`worker.extraEnv`）的 idle worker 仍會響。不涵蓋：`job="worker"` 還在匯出、lag series 消失（例如 consumer 拿掉了）；`worker prune` / `worker poison` 的 service name 也是 `worker` 時，執行後幾分鐘內條件不成立 |
+| Eventbus collection failing | `max(eventbus_collect_failed)` > 0 持續 10m | 有 eventbus 量測失敗（每個 cursor、poison 表、outbox 表、inbox 各一個）。失敗的量測那一輪不回報 series，上面讀它的規則看不到（`noDataState: OK`）。數字不是獨立故障的個數：少一張 offsets 表，該 topic 的 lag 與 outbox 兩個量測都失敗；量測共用 5s，逾時之後的也會失敗。可能原因包括 Postgres / Redis 連不到、查詢太慢、表不存在（migration 沒套）；要分辨，看 worker 的 stderr：`eventbus: …` 每行指出哪個量測與錯誤（純文字，不是 JSON log） |
+| Eventbus metrics absent | `absent(eventbus_collect_failed)` 持續 10m | 沒有 `eventbus_collect_failed` series；跑著的 worker 沒有註冊 consumer 也會回報它，不看 service name（`worker prune` / `worker poison` 不回報）。可能原因包括 worker 沒在跑、`otel.endpoint` 沒設或 export 沒到 collector、worker 是還沒有這個 gauge 的舊版；要分辨，看 worker 程序與版本、`otel.endpoint`、`count by (job) (go_goroutine_count)` 列出哪些服務有在匯出 |
 | Auth credential rejections | `rate(auth_decisions_total{result="invalid"}[5m])` > 1/s 持續 5m（by `method`） | 有人在猜 key / 重放 token，或 key 換了 client 還送舊的；Loki `{service_name="rpc"} \| code="unauthenticated"` 看是哪個 procedure、request id（credential 本身不記）。rate limit 在 auth 外層，洪水先被擋 |
 | Auth permission denied | `rate(rpc_server_call_duration_seconds_count{rpc_response_status_code="permission_denied"}[5m])` > 0.1/s 持續 10m（by `rpc_method`） | 驗過身分但 role 不夠（`auth.permission_denied`）：access line 有 `sub`，是正當 operator 就補 role（`name=key:role` / JWT `roles`），不是就是在摸 admin surface |
 
-每條都帶 `__dashboardUid__` / `__panelId__`，所以「Worker — eventbus」與「Auth」的 panel 上會畫 alert 狀態。只有 rule 沒有送達：contact point /
+除了「Eventbus collection failing」與「Eventbus metrics absent」，每條都帶 `__dashboardUid__` / `__panelId__`，所以「Worker — eventbus」與「Auth」的 panel 上會畫 alert 狀態。只有 rule 沒有送達：contact point /
 notification policy 由部署環境依 `severity` label 自己接（Grafana → Alerting → Notification policies）。Alerting provisioning
 只在啟動時讀，改完一樣 `task grafana-reload`。
 
