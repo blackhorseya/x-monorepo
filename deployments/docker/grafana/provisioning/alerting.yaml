@@ -45,10 +45,11 @@ groups:
           summary: "{{ $labels.consumer_group }} is {{ $values.A }} messages behind on {{ $labels.topic }}"
           description: >-
             eventbus_consumer_lag has been above 100 for 5 minutes. Possible causes include handlers slower than the
-            producers, consumption that has stopped, or a burst that is still being drained. To tell them apart, check
-            whether the group's cursor (the `_offsets` table beside the topic's outbox table; XINFO GROUPS on redis) and
-            its "message" log lines (the forwarder group logs none) are advancing — lag and oldest age alone do not show
-            it. Whether adding worker replicas helps depends on the broker (docs/operations.md).
+            producers, consumption that has stopped, or a burst that is still being drained. To tell them apart, watch for
+            several minutes whether the group's cursor (the `_offsets` table beside the topic's outbox table; XINFO GROUPS
+            on redis) and its "message" log lines (the forwarder group logs none) advance, and whether lag falls (a
+            backlog being drained) or holds and rises (handlers not keeping up). Whether adding worker replicas helps
+            depends on the broker (docs/operations.md).
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "25"
 
@@ -154,12 +155,13 @@ groups:
             example — set this to 1.5× whatever your prune job uses). Possible causes include a prune job that is not
             scheduled or is failing, a consumer group's cursor that has not passed the row, an outbox table no group has a
             cursor on (skipped without --unconsumed), an inbox id kept for a row still on a poison table, or a job running
-            with a longer --older-than. To tell them apart, check the job's last run, then
-            `task prune -- --older-than 720h --dry-run`: per table it shows the rows it would delete, why a table is
-            skipped, and in NOTE a summary of the groups with unread rows ("held back by" = past the retention). The
-            `blockers` of a dry run of `AdminService.Prune` list those groups in full
+            with a longer --older-than. To tell them apart, check the job's last run and the --older-than it passes (Helm:
+            prune.olderThan), then `task prune -- --older-than 720h --dry-run`: per table it shows how many rows it would
+            delete, why a table is skipped, and in NOTE a summary of the groups with unread rows ("held back by" = past
+            the retention). The `blockers` of a dry run of `AdminService.Prune` list those groups in full
             (`/api/admin.v1.AdminService/Prune` with `dry_run: true` and `bounded_context: <schema>`, the part of the
-            table name before the dot).
+            table name before the dot). For an inbox table, `task poison -- list -n 0` shows the parked ids, whose inbox
+            rows are kept and not counted by the dry run.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 

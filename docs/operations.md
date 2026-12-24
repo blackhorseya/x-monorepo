@@ -35,10 +35,10 @@ Alert rules 也從 repo provision（`deployments/docker/grafana/provisioning/ale
 
 | rule | 條件 | 意思 / 怎麼處理 |
 |---|---|---|
-| Eventbus consumer lag | `eventbus_consumer_lag` > 100 持續 5m | backlog 超過 100。可能原因包括 handler 追不上、消費停了、一批積壓還在消化；要分辨，看 group 的 cursor 與 `message` log 有沒有前進（forwarder 沒有這行 log）。處置見「Worker 輪詢間隔」的「要不要調」（加 replica 是否有效取決於 broker，那裡有說明） |
+| Eventbus consumer lag | `eventbus_consumer_lag` > 100 持續 5m | backlog 超過 100。可能原因包括 handler 追不上、消費停了、一批積壓還在消化；要分辨，看幾分鐘內 group 的 cursor 與 `message` log 有沒有前進（forwarder 沒有這行 log），以及 lag 是在下降（積壓消化中）還是持平、上升（handler 追不上）。處置見「Worker 輪詢間隔」的「要不要調」（加 replica 是否有效取決於 broker，那裡有說明） |
 | Eventbus consumer stalled | `eventbus_consumer_oldest_age_seconds` > 600 持續 5m | 該 group 最老的待處理訊息等超過 10 分鐘。可能原因包括消費停了（worker 沒在跑、連不到 DB / Redis）、handler 慢或在重試、舊積壓還在消化；要分辨，看 worker 是否在跑、`message` log、cursor 有沒有前進 |
 | Eventbus poison messages | `eventbus_poison_messages` > 0 持續 1m | 有訊息停在 poison 表，`task poison -- list` 看、`requeue` / `drop` 解，alert 隨 gauge 歸零 |
-| Eventbus retention overdue | `eventbus_outbox_oldest_age_seconds` / `eventbus_inbox_oldest_age_seconds` > 45d 持續 1h | 最老一列超過 45 天。可能原因包括 prune job 沒排或失敗、有 group 的 cursor 還沒越過、表上沒有任何 cursor（沒帶 `--unconsumed` 會跳過）、inbox id 因 poison 列保留、job 用了更長的 `--older-than`；要分辨，看 job 最後一次執行與 `task prune -- --older-than 720h --dry-run` 的每表結果（`AdminService.Prune` dry run 的 `blockers` 列出全部落後的 group）。閾值設成 prune retention 的 1.5× |
+| Eventbus retention overdue | `eventbus_outbox_oldest_age_seconds` / `eventbus_inbox_oldest_age_seconds` > 45d 持續 1h | 最老一列超過 45 天。可能原因包括 prune job 沒排或失敗、有 group 的 cursor 還沒越過、表上沒有任何 cursor（沒帶 `--unconsumed` 會跳過）、inbox id 因 poison 列保留、job 用了更長的 `--older-than`；要分辨，看 job 最後一次執行與它帶的 `--older-than`、`task prune -- --older-than 720h --dry-run` 的每表結果（`AdminService.Prune` dry run 的 `blockers` 列出全部落後的 group）；inbox 表再看 `task poison -- list -n 0`（停在 poison 的 id，inbox 列會保留，dry run 不算它）。閾值設成 prune retention 的 1.5× |
 | Eventbus rows held by a stale consumer group | `eventbus_outbox_oldest_held_age_seconds` > 1d 持續 30m | 有 group 的 cursor 沒越過一天以前寫入的列。可能原因包括沒人跑的 group（舊 `worker.consumer_group`、E2E 的 `test-<ts>.*`）、停住或仍在消化舊積壓的 live group、長時間未結束的寫入交易；要分辨，看 `AdminService.Prune` dry run 的 `blockers`、該 group 有沒有 worker 在跑、cursor 有沒有前進、`pg_stat_activity`。確定不會再跑的 group 才用 `--forget-group` / `forget_groups` 刪掉它的 cursor |
 | Eventbus metrics absent | `absent(eventbus_consumer_lag)` 持續 10m | 沒有 `eventbus_consumer_lag` series。可能原因包括 worker 沒在跑、OTLP export 沒到 collector、worker 沒註冊任何 consumer、lag 查詢失敗；要分辨，看 worker 程序、`otel.endpoint`、BC 有沒有 consumer、worker log |
 | Auth credential rejections | `rate(auth_decisions_total{result="invalid"}[5m])` > 1/s 持續 5m（by `method`） | 有人在猜 key / 重放 token，或 key 換了 client 還送舊的；Loki `{service_name="rpc"} \| code="unauthenticated"` 看是哪個 procedure、request id（credential 本身不記）。rate limit 在 auth 外層，洪水先被擋 |
@@ -73,7 +73,7 @@ WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_
 
 **要不要調**：看 `eventbus_consumer_lag` 與 `eventbus_consumer_oldest_age_seconds`。
 - 平常 lag 為 0、`oldest_age` 幾乎都在一個間隔之內：輪詢等待最多約一個間隔，要更低才縮間隔（如 100ms）。
-- lag 持續 > 0 且 `oldest_age` 遠大於間隔：可能原因包括 handler 吞吐不足、訊息在重試、消費停了；要分辨，看 `eventbus_consumer_duration_seconds` 與 `message` log。`postgres` broker 下加 replica 是否有效取決於 broker：每個 replica 的 cursor 列是 `FOR UPDATE`（同一個 topic 的輪詢要輪流領），這是對機制的推演，沒有量過；要靠加 replica 擴充，改用 `worker.broker: redis`（本文沒有量 redis 模式的吞吐）。
+- lag 持續 > 0 且 `oldest_age` 遠大於間隔：縮間隔沒用（拿到訊息就不等間隔，見上）。可能原因包括 handler 吞吐不足、訊息在重試、消費停了；要分辨，看 `eventbus_consumer_duration_seconds` 與 `message` log（forwarder 兩者都沒有，看它的 cursor 有沒有前進）。`postgres` broker 下加 replica 是否有效取決於 broker：每個 replica 的 cursor 列是 `FOR UPDATE`（同一個 topic 的輪詢要輪流領），這是對機制的推演，沒有量過；要靠加 replica 擴充，改用 `worker.broker: redis`（本文沒有量 redis 模式的吞吐）。
 - Postgres 的 `pg_stat_database.xact_commit` 在閒置時就很高、或連線數吃緊：放大間隔（如 500ms–1s），延遲換 DB 負載。
 重送（nack）與查詢失敗後的等待仍是 library 的 1s：handler 失敗由 `Register` 的 Retry 在行程內重試，不靠 nack；DB 出錯時也不該更頻繁地打它。
 

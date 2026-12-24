@@ -112,13 +112,10 @@ type LagOptions struct {
 // eventbus_outbox_rows, eventbus_outbox_oldest_age_seconds, eventbus_outbox_held, eventbus_outbox_oldest_held_age_seconds,
 // eventbus_inbox_rows, eventbus_inbox_oldest_age_seconds.
 //
-// An oldest_age past the retention prune runs with, or a growing
-// oldest_held_age, has several possible causes, among them: prune not run or
-// failing, a cursor not past the row, a table without any cursor, a parked id
-// kept in the inbox, a long-open transaction. The number alone does not tell
-// them apart: check the prune job's last run, and the cursors of the groups that
-// `worker prune --older-than 720h --dry-run` summarizes in NOTE
-// (AdminService.Prune's blockers list them all).
+// An oldest_age past the retention prune runs with, and a growing
+// oldest_held_age, each have several possible causes that the number alone does
+// not tell apart; the alert table in docs/operations.md lists some, with what to
+// check.
 // held counts against every group in the offsets table, not only the ones
 // this process consumes with; a table without any cursor has 0 held.
 //
