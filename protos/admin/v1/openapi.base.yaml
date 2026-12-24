@@ -4,7 +4,7 @@ info:
   title: Admin API
   version: v1
   description: |
-    Operator RPCs of the platform (not part of any bounded context): the poison queues and the outbox / inbox retention of every BC the server hosts.
+    Operator RPCs of the platform (not part of any bounded context): the poison queues and the outbox / inbox retention of the hosted bounded contexts that register a poison schema.
     Every procedure is `POST /api/admin.v1.AdminService/<Method>` with a JSON body. With auth on, the caller needs the
     `platform.admin` permission, which is the `auth.admin_role` role (`admin` unless set). Of the config's credentials, that is a key in `auth.api_keys`
     declared with that role (sent as `X-API-Key`), or a bearer JWT verified by `auth.jwt` whose `roles` claim holds it.
