@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"go/format"
 	"go/token"
@@ -10,13 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"text/template"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 //go:embed all:templates
@@ -56,10 +57,6 @@ var reserved = map[string]string{
 }
 
 const maxNameLen = 30 // the name is a Postgres schema and part of every events_<topic> table name
-
-// majorVersion are the names Go cannot use for a module: it reads a module path ending in vN as a
-// major version, and pkgs/<name> is a module required at v0.0.0.
-var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
 
 // title capitalises the first letter of name and every letter that follows a digit, as protoc-gen-go
 // does with a name of lowercase letters and digits (w110demo → W110Demo). The templates write .Title
@@ -118,9 +115,6 @@ func checkName(name string) error {
 	if why, ok := reserved[name]; ok {
 		return fmt.Errorf("name %q is reserved: %s", name, why)
 	}
-	if majorVersion.MatchString(name) {
-		return fmt.Errorf("name %q is reserved: Go reads a module path ending in vN as a major version, so pkgs/%s cannot be a module", name, name)
-	}
 	if token.IsKeyword(name) {
 		return fmt.Errorf("name %q is a Go keyword and cannot be a package name", name)
 	}
@@ -128,7 +122,30 @@ func checkName(name string) error {
 		return fmt.Errorf("name %q must be 1 to %d characters: it is a Postgres schema name", name, maxNameLen)
 	}
 
-	return nil
+	return checkModulePath(name)
+}
+
+// checkModulePath refuses a name Go does not accept for the module pkgs/<name>, required at v0.0.0:
+// v2 is read as a major version, aux is a file name Windows reserves. Only the name is judged, behind a
+// placeholder prefix: the real module path may have no dot in its first element (task rename allows
+// that), and checked whole it would refuse every name.
+func checkModulePath(name string) error {
+	err := module.Check("example.com/pkgs/"+name, "v0.0.0")
+	if err == nil {
+		return nil
+	}
+	// Report the reason alone: the whole error names the placeholder path.
+	reason := err
+	var badPath *module.InvalidPathError
+	var badVersion *module.InvalidVersionError
+	switch {
+	case errors.As(err, &badPath):
+		reason = badPath.Err
+	case errors.As(err, &badVersion):
+		reason = badVersion.Err
+	}
+
+	return fmt.Errorf("name %q cannot be a Go module path element: %w", name, reason)
 }
 
 func repoModule(root string) (string, error) {
