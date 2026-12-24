@@ -2,8 +2,9 @@
 # (mounted into otel-lgtm at /otel-lgtm/grafana/conf/provisioning/alerting/x-monorepo.yaml).
 # Alerting provisioning is read at startup only: after editing run `task grafana-reload`.
 #
-# The worker-eventbus group evaluates the gauges apps/worker exports (platform/eventbus.Lag): each
-# is per replica, so those rules aggregate with max, never sum. The rpc-auth group reads counters
+# The worker-eventbus group evaluates what apps/worker exports: the platform/eventbus.Lag gauges are per replica,
+# so rules on their values aggregate with max, never sum (the absent rule, which also reads go_goroutine_count,
+# only asks whether series exist). The rpc-auth group reads counters
 # (auth_decisions_total, rpc_server_call_duration_seconds_count), which are summed across replicas. Thresholds are a laptop/demo starting point —
 # a deployment tunes them here, and routes them by attaching a notification policy to the
 # severity label (nothing is provisioned for delivery: the alerts show in Alerting → Alert rules
@@ -213,8 +214,8 @@ groups:
       # "worker" for ./bin/worker, "app" in the image (ENTRYPOINT /app), so an idle worker run from the image fires
       # this rule unless APP_OTEL_SERVICE_NAME=worker is set (Helm: worker.extraEnv).
       # Not covered: lag series that disappear while a service named "worker" keeps exporting (consumers removed).
-      # `worker prune` / `worker poison` export under the same service name, so a run makes the condition false for
-      # a few minutes.
+      # When the service name of a `worker prune` / `worker poison` run is also "worker", the condition is false for a
+      # few minutes after it.
       - uid: x-monorepo-eventbus-absent
         title: Eventbus metrics absent
         condition: C
