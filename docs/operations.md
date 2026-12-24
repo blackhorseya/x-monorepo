@@ -35,7 +35,7 @@ Alert rules 也從 repo provision（`deployments/docker/grafana/provisioning/ale
 
 | rule | 條件 | 意思 / 怎麼處理 |
 |---|---|---|
-| Eventbus consumer lag | `eventbus_consumer_lag` > 100 持續 5m | backlog 超過 100。可能原因包括 handler 追不上、消費停了、一批積壓還在消化；要分辨，看幾分鐘內 group 的 cursor 與 `message` log 有沒有前進（forwarder 沒有這行 log），以及 lag 是在下降（積壓消化中）還是持平、上升（handler 追不上）。處置見「Worker 輪詢間隔」的「要不要調」（加 replica 是否有效取決於 broker，那裡有說明） |
+| Eventbus consumer lag | `eventbus_consumer_lag` > 100 持續 5m | backlog 超過 100。可能原因包括 handler 追不上、消費停了、一批積壓還在消化；要分辨，看幾分鐘內 group 的 cursor 與 `message` log 有沒有前進（forwarder 沒有這行 log），以及 lag 往哪個方向走。處置見「Worker 輪詢間隔」的「要不要調」（加 replica 是否有效取決於 broker，那裡有說明） |
 | Eventbus consumer stalled | `eventbus_consumer_oldest_age_seconds` > 600 持續 5m | 該 group 最老的待處理訊息等超過 10 分鐘。可能原因包括消費停了（worker 沒在跑、連不到 DB / Redis）、handler 慢或在重試、舊積壓還在消化；要分辨，看 worker 是否在跑、`message` log、cursor 有沒有前進 |
 | Eventbus poison messages | `eventbus_poison_messages` > 0 持續 1m | 有訊息停在 poison 表，`task poison -- list` 看、`requeue` / `drop` 解，alert 隨 gauge 歸零 |
 | Eventbus retention overdue | `eventbus_outbox_oldest_age_seconds` / `eventbus_inbox_oldest_age_seconds` > 45d 持續 1h | 最老一列超過 45 天。可能原因包括 prune job 沒排或失敗、有 group 的 cursor 還沒越過、表上沒有任何 cursor（沒帶 `--unconsumed` 會跳過）、inbox id 因 poison 列保留、job 用了更長的 `--older-than`；要分辨，看 job 最後一次執行與它帶的 `--older-than`、`task prune -- --older-than 720h --dry-run` 的每表結果（`AdminService.Prune` dry run 的 `blockers` 列出全部落後的 group）；inbox 表再看 `task poison -- list -n 0`（停在 poison 的 id，inbox 列會保留，dry run 不算它）。閾值設成 prune retention 的 1.5× |

@@ -47,9 +47,8 @@ groups:
             eventbus_consumer_lag has been above 100 for 5 minutes. Possible causes include handlers slower than the
             producers, consumption that has stopped, or a burst that is still being drained. To tell them apart, watch for
             several minutes whether the group's cursor (the `_offsets` table beside the topic's outbox table; XINFO GROUPS
-            on redis) and its "message" log lines (the forwarder group logs none) advance, and whether lag falls (a
-            backlog being drained) or holds and rises (handlers not keeping up). Whether adding worker replicas helps
-            depends on the broker (docs/operations.md).
+            on redis) and its "message" log lines (the forwarder group logs none) advance, and which way lag moves.
+            Whether adding worker replicas helps depends on the broker (docs/operations.md).
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "25"
 
