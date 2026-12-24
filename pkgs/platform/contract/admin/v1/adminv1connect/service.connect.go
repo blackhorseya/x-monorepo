@@ -76,20 +76,20 @@ var (
 
 // AdminServiceClient is a client for the admin.v1.AdminService service.
 type AdminServiceClient interface {
-	// ListPoison returns parked messages, oldest first within each BC.
+	// ListPoison returns parked messages, in ascending offset order within each BC.
 	ListPoison(context.Context, *v1.ListPoisonRequest) (*v1.ListPoisonResponse, error)
 	// GetPoison returns one parked message in full (metadata + payload).
 	GetPoison(context.Context, *v1.GetPoisonRequest) (*v1.GetPoisonResponse, error)
 	// RequeuePoison publishes parked messages back onto the topic each was
 	// consumed from (same message id, poison metadata removed) and unparks
-	// them in the same transaction. Every consumer group behind the topic
-	// receives them again.
+	// them in the same transaction. The topic is shared: every consumer group
+	// behind it may receive them again, not only the one that failed.
 	RequeuePoison(context.Context, *v1.RequeuePoisonRequest) (*v1.RequeuePoisonResponse, error)
 	// DropPoison deletes parked messages for good.
 	DropPoison(context.Context, *v1.DropPoisonRequest) (*v1.DropPoisonResponse, error)
 	// Prune is `worker prune` over RPC: per bounded context, delete the outbox
-	// rows older than older_than that every consumer group with a cursor has
-	// acknowledged (a table with no cursor only with unconsumed), and the
+	// rows older than older_than that are at or before every remaining consumer
+	// group's cursor (a table with no cursor only with unconsumed), and the
 	// consumed inbox rows older than that (ids still parked in a poison table
 	// excepted). Poison tables are never pruned here.
 	// The call runs under the server's http.timeout: it is the operator's path
@@ -107,20 +107,20 @@ func NewAdminServiceClient(client *connect.Client) AdminServiceClient {
 
 // AdminServiceHandler is an implementation of the admin.v1.AdminService service.
 type AdminServiceHandler interface {
-	// ListPoison returns parked messages, oldest first within each BC.
+	// ListPoison returns parked messages, in ascending offset order within each BC.
 	ListPoison(context.Context, *v1.ListPoisonRequest) (*v1.ListPoisonResponse, error)
 	// GetPoison returns one parked message in full (metadata + payload).
 	GetPoison(context.Context, *v1.GetPoisonRequest) (*v1.GetPoisonResponse, error)
 	// RequeuePoison publishes parked messages back onto the topic each was
 	// consumed from (same message id, poison metadata removed) and unparks
-	// them in the same transaction. Every consumer group behind the topic
-	// receives them again.
+	// them in the same transaction. The topic is shared: every consumer group
+	// behind it may receive them again, not only the one that failed.
 	RequeuePoison(context.Context, *v1.RequeuePoisonRequest) (*v1.RequeuePoisonResponse, error)
 	// DropPoison deletes parked messages for good.
 	DropPoison(context.Context, *v1.DropPoisonRequest) (*v1.DropPoisonResponse, error)
 	// Prune is `worker prune` over RPC: per bounded context, delete the outbox
-	// rows older than older_than that every consumer group with a cursor has
-	// acknowledged (a table with no cursor only with unconsumed), and the
+	// rows older than older_than that are at or before every remaining consumer
+	// group's cursor (a table with no cursor only with unconsumed), and the
 	// consumed inbox rows older than that (ids still parked in a poison table
 	// excepted). Poison tables are never pruned here.
 	// The call runs under the server's http.timeout: it is the operator's path

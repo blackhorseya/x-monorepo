@@ -96,7 +96,7 @@ export type ListPoisonRequest = Message<"admin.v1.ListPoisonRequest"> & {
   boundedContext: string;
 
   /**
-   * Rows per BC, oldest first; 0 = server default (50), at most 500.
+   * Rows per BC, in ascending offset order; 0 = server default (50), at most 500.
    *
    * @generated from field: int32 limit = 2;
    */
@@ -437,7 +437,7 @@ export const PruneResponseSchema: GenMessage<PruneResponse> = /*@__PURE__*/
  */
 export const AdminService: GenService<{
   /**
-   * ListPoison returns parked messages, oldest first within each BC.
+   * ListPoison returns parked messages, in ascending offset order within each BC.
    *
    * @generated from rpc admin.v1.AdminService.ListPoison
    */
@@ -459,8 +459,8 @@ export const AdminService: GenService<{
   /**
    * RequeuePoison publishes parked messages back onto the topic each was
    * consumed from (same message id, poison metadata removed) and unparks
-   * them in the same transaction. Every consumer group behind the topic
-   * receives them again.
+   * them in the same transaction. The topic is shared: every consumer group
+   * behind it may receive them again, not only the one that failed.
    *
    * @generated from rpc admin.v1.AdminService.RequeuePoison
    */
@@ -481,8 +481,8 @@ export const AdminService: GenService<{
   },
   /**
    * Prune is `worker prune` over RPC: per bounded context, delete the outbox
-   * rows older than older_than that every consumer group with a cursor has
-   * acknowledged (a table with no cursor only with unconsumed), and the
+   * rows older than older_than that are at or before every remaining consumer
+   * group's cursor (a table with no cursor only with unconsumed), and the
    * consumed inbox rows older than that (ids still parked in a poison table
    * excepted). Poison tables are never pruned here.
    * The call runs under the server's http.timeout: it is the operator's path

@@ -91,7 +91,7 @@ components:
           maximum: 500
           minimum: 0
           format: int32
-          description: Rows per BC, oldest first; 0 = server default (50), at most 500.
+          description: Rows per BC, in ascending offset order; 0 = server default (50), at most 500.
       title: ListPoisonRequest
       additionalProperties: false
     admin.v1.ListPoisonResponse:
@@ -462,7 +462,7 @@ paths:
       tags:
         - admin.v1.AdminService
       summary: ListPoison
-      description: ListPoison returns parked messages, oldest first within each BC.
+      description: ListPoison returns parked messages, in ascending offset order within each BC.
       operationId: admin.v1.AdminService.ListPoison
       parameters:
         - name: Connect-Protocol-Version
@@ -503,8 +503,8 @@ paths:
       summary: Prune
       description: |-
         Prune is `worker prune` over RPC: per bounded context, delete the outbox
-         rows older than older_than that every consumer group with a cursor has
-         acknowledged (a table with no cursor only with unconsumed), and the
+         rows older than older_than that are at or before every remaining consumer
+         group's cursor (a table with no cursor only with unconsumed), and the
          consumed inbox rows older than that (ids still parked in a poison table
          excepted). Poison tables are never pruned here.
          The call runs under the server's http.timeout: it is the operator's path
@@ -552,8 +552,8 @@ paths:
       description: |-
         RequeuePoison publishes parked messages back onto the topic each was
          consumed from (same message id, poison metadata removed) and unparks
-         them in the same transaction. Every consumer group behind the topic
-         receives them again.
+         them in the same transaction. The topic is shared: every consumer group
+         behind it may receive them again, not only the one that failed.
       operationId: admin.v1.AdminService.RequeuePoison
       parameters:
         - name: Connect-Protocol-Version

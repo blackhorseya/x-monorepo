@@ -144,7 +144,7 @@ type ListPoisonRequest struct {
 	// Schema name of the BC ("orders"); empty = all the hosted bounded contexts
 	// that register a poison schema.
 	BoundedContext string `protobuf:"bytes,1,opt,name=bounded_context,json=boundedContext,proto3" json:"bounded_context,omitempty"`
-	// Rows per BC, oldest first; 0 = server default (50), at most 500.
+	// Rows per BC, in ascending offset order; 0 = server default (50), at most 500.
 	Limit         int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
