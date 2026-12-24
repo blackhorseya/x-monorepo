@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"go/format"
 	"go/token"
@@ -16,6 +17,7 @@ import (
 	"text/template"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 //go:embed all:templates
@@ -40,7 +42,7 @@ type Plan struct {
 // data is what the templates see. Delimiters are <% %> because Go code is full of {{.
 type data struct {
 	Name      string // the BC: pkgs/<Name>, schema, proto package
-	Title     string // the aggregate: Name capitalised
+	Title     string // the aggregate: see title
 	Module    string // the repository's module path
 	GoVersion string
 	Events    bool
@@ -55,6 +57,20 @@ var reserved = map[string]string{
 }
 
 const maxNameLen = 30 // the name is a Postgres schema and part of every events_<topic> table name
+
+// title capitalises the first letter of name and every letter that follows a digit, as protoc-gen-go
+// does with a name of lowercase letters and digits (w110demo → W110Demo). The templates write .Title
+// into the .proto files and also use it to refer to the generated Go code, so the two must agree.
+func title(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' && (i == 0 || '0' <= b[i-1] && b[i-1] <= '9') {
+			b[i] = c - 'a' + 'A'
+		}
+	}
+
+	return string(b)
+}
 
 // Generate computes the plan. It reads the repository and writes nothing.
 func Generate(o Options) (*Plan, error) {
@@ -80,7 +96,7 @@ func Generate(o Options) (*Plan, error) {
 	if err := checkBCS(o, work); err != nil {
 		return nil, err
 	}
-	d := data{Name: o.Name, Title: strings.ToUpper(o.Name[:1]) + o.Name[1:], Module: module, GoVersion: work.Go.Version, Events: o.Events}
+	d := data{Name: o.Name, Title: title(o.Name), Module: module, GoVersion: work.Go.Version, Events: o.Events}
 
 	p := &Plan{New: map[string][]byte{}, Edit: map[string][]byte{}}
 	if err := p.render(d); err != nil {
@@ -106,7 +122,30 @@ func checkName(name string) error {
 		return fmt.Errorf("name %q must be 1 to %d characters: it is a Postgres schema name", name, maxNameLen)
 	}
 
-	return nil
+	return checkModulePath(name)
+}
+
+// checkModulePath refuses a name Go does not accept for the module pkgs/<name>, required at v0.0.0:
+// v2 is read as a major version, aux is a file name Windows reserves. Only the name is judged, behind a
+// placeholder prefix: the real module path may have no dot in its first element (task rename allows
+// that), and checked whole it would refuse every name.
+func checkModulePath(name string) error {
+	err := module.Check("example.com/pkgs/"+name, "v0.0.0")
+	if err == nil {
+		return nil
+	}
+	// Report the reason alone: the whole error names the placeholder path.
+	reason := err
+	var badPath *module.InvalidPathError
+	var badVersion *module.InvalidVersionError
+	switch {
+	case errors.As(err, &badPath):
+		reason = badPath.Err
+	case errors.As(err, &badVersion):
+		reason = badVersion.Err
+	}
+
+	return fmt.Errorf("name %q cannot be a Go module path element: %w", name, reason)
 }
 
 func repoModule(root string) (string, error) {

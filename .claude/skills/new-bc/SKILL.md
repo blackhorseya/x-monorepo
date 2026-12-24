@@ -20,6 +20,7 @@ task new-bc -- <name> --events   # 有 event：outbox、同 BC 的 consumer、in
 - `scripts/bcs.jq`：`^[a-z][a-z0-9]*$`（`gen-openapi` 用它，產生器直接 exec `jq` 跑它；`MODULES` 用的是另一份 `scripts/modules.jq`，白名單不同）
 - 最長 30 字元（名稱是 Postgres schema，也是 `events_<topic>` 表名的一段）
 - 不是 Go keyword，不是 `kernel`、`platform`、`main`
+- 不能是 Go module path 不接受的名稱（例如 `v2`、`aux`）：`pkgs/<name>` 要能當 module
 - `pkgs/<name>` 或 `protos/<name>` 已存在 → 拒絕
 
 ## 產生器做什麼
@@ -39,7 +40,7 @@ task new-bc -- <name> --events   # 有 event：outbox、同 BC 的 consumer、in
 ```bash
 task new-bc-check
 ```
-在工作樹的**複本**（`git ls-files -co --exclude-standard`：含尚未 `git add` 的新檔，不含 ignore 的檔）產生 `cisample` 與 `cisampleevents --events`，跑 gen、tidy、wire、vet、lint、測試、`scripts/cover-gate.sh`（兩個範例的 `domain` package 都必須 100% 覆蓋）與三個 app 的 build、`TestArchitecture`，再在複本的 `apps/rpc` 跑 `TestAcceptance`（Postgres container、真 rpc、`cisampleevents` 的 worker 子程序；需要 Docker／Podman），並確認三個 binary 沒有 link godog。不寫任何東西到你的工作樹（cover-gate 的 coverage profile 用 `COVER_PROFILE_DIR` 指到複本的暫存目錄，不是 `bin/`）；CI 的 gen-freshness 也跑它。
+在工作樹的**複本**（`git ls-files -co --exclude-standard`：含尚未 `git add` 的新檔，不含 ignore 的檔）產生 `cisample` 與 `cisample2events --events`，跑 gen、tidy、wire、vet、lint、測試、`scripts/cover-gate.sh`（兩個範例的 `domain` package 都必須 100% 覆蓋）與三個 app 的 build、`TestArchitecture`，再在複本的 `apps/rpc` 跑 `TestAcceptance`（Postgres container、真 rpc、`cisample2events` 的 worker 子程序；需要 Docker／Podman），並確認三個 binary 沒有 link godog。不寫任何東西到你的工作樹（cover-gate 的 coverage profile 用 `COVER_PROFILE_DIR` 指到複本的暫存目錄，不是 `bin/`）；CI 的 gen-freshness 也跑它。
 **它不跑 postgres repository 的測試**：gen-freshness 沒有 DB，產生的測試只用 memory 的 infra。postgres 的程式碼要在有 DB 的環境（`task compose-up`、`task migrate -- up`）自己驗。
 
 ## 失敗與還原
