@@ -43,9 +43,9 @@ new_bc() {
   fi
 }
 new_bc cisample
-new_bc cisampleevents --events
+new_bc cisample2events --events
 
-for bc in cisample cisampleevents; do
+for bc in cisample cisample2events; do
   step "pkgs/$bc: vet, lint, test"
   (cd "pkgs/$bc" && go vet ./... && "$repo/bin/golangci-lint" run ./... && go test -count=1 -shuffle=on ./...)
 done
@@ -72,7 +72,7 @@ step "apps/rpc: TestAcceptance runs the platform's and both sample BCs' features
 log="$tmp/acceptance.log"
 (cd apps/rpc && go test -count=1 -v -run '^TestAcceptance$' ./) 2>&1 | tee "$log"
 plain=$(LC_ALL=C sed -e $'s/\033\\[[0-9;]*m//g' "$log")
-for want in "cisample/acceptance/features/cisample.feature" "cisampleevents/acceptance/features/cisampleevents.feature" "the worker consumed the event after"; do
+for want in "cisample/acceptance/features/cisample.feature" "cisample2events/acceptance/features/cisample2events.feature" "the worker consumed the event after"; do
   case "$plain" in
     *"$want"*) ;;
     *) echo "new-bc-check: the acceptance output has no [$want]: the sample BC's feature did not run" >&2; exit 1 ;;

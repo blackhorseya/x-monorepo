@@ -112,6 +112,11 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"platform", []string{"platform"}, nil, "reserved"},
 		{"main", []string{"main"}, nil, "reserved"},
 		{"too long", []string{longName}, nil, "characters"},
+		{"major version v0", []string{"v0"}, nil, "major version"},
+		{"major version v1", []string{"v1"}, nil, "major version"},
+		{"major version v2", []string{"v2"}, nil, "major version"},
+		{"major version v01", []string{"v01"}, nil, "major version"},
+		{"major version v10", []string{"v10"}, nil, "major version"},
 		{"existing BC", []string{"legacy"}, nil, "already exists"},
 		{"missing anchor", []string{"alpha"}, func(t *testing.T, root string) {
 			write(t, root, "buf.gen.yaml", []byte(strings.ReplaceAll(read(t, root, "buf.gen.yaml"), "# new-bc:go-package", "# gone")))
@@ -153,6 +158,34 @@ func TestRefusalChangesNothing(t *testing.T) {
 			for p, content := range before {
 				if got, ok := after[p]; !ok || got != content {
 					t.Fatalf("%s changed by a refused request", p)
+				}
+			}
+		})
+	}
+}
+
+// The templates use .Title both in the .proto files and to refer to what protoc-gen-go generates from
+// them, so it has to be the name protoc-gen-go itself gives the message and the field <name>. The
+// expected values are what protoc-gen-go emits for these names: it also capitalises a letter that
+// follows a digit. v2ray and ipv4 only contain "v<digits>" and stay accepted.
+func TestTitleMatchesProtocGenGo(t *testing.T) {
+	for _, tc := range []struct{ name, title string }{
+		{"orders", "Orders"},
+		{"w110demo", "W110Demo"},
+		{"a1b2c3", "A1B2C3"},
+		{"x9", "X9"},
+		{"v2ray", "V2Ray"},
+		{"ipv4", "Ipv4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := repoCopy(t)
+			if code, stderr := gen(root, tc.name, "--events"); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
+			}
+			for file, message := range map[string]string{"entity.proto": tc.title, "event.proto": tc.title + "Created"} {
+				rel := "protos/" + tc.name + "/v1/" + file
+				if got, want := read(t, root, rel), "\nmessage "+message+" {"; !strings.Contains(got, want) {
+					t.Errorf("%s has no %q:\n%s", rel, strings.TrimSpace(want), got)
 				}
 			}
 		})
