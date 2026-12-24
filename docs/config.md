@@ -66,7 +66,7 @@ overlay 只在環境變數 `APP_CONFIG_OVERLAY` 有值時讀（只看這個 env�
 | `postgres.conn_max_idle_time` | `APP_POSTGRES_CONN_MAX_IDLE_TIME` | `5m` | 閒置多久後關掉（`SetConnMaxIdleTime`），讓尖峰多開的連線還給 server；`0` = 不關 |
 | `otel.endpoint` | `APP_OTEL_ENDPOINT` | 空 | OTLP/gRPC `host:port`；空 = telemetry 關 |
 | `otel.insecure` | `APP_OTEL_INSECURE` | `false` | plaintext gRPC（本機 collector） |
-| `otel.service_name` | `APP_OTEL_SERVICE_NAME` | 空 | `service.name`；空 = 執行檔名 |
+| `otel.service_name` | `APP_OTEL_SERVICE_NAME` | 空 | `service.name`；空 = build info 的 main package path 最後一段（`rpc`、`worker`；末段是 `v2` 這類版本號就取前一段）。build info 沒有 path、path 是 `command-line-arguments`（`go run main.go` 這類以檔案清單 build）或只有版本號時，用執行檔名 |
 | `worker.consumer_group` | `APP_WORKER_CONSUMER_GROUP` | `worker` | `apps/worker` 的 offset cursor 前綴，實際 group 是 `<值>.<bc>`（每個 BC 各自讀完整個 topic）；同名 replica 分工，新名字從哪開始看 `worker.start_from` |
 | `worker.start_from` | `APP_WORKER_START_FROM` | `beginning` | **還沒有 cursor** 的 group 從哪開始：`beginning` 重播所有留存的訊息，`latest` 只收建立之後的。已有 cursor 的 group 不會被移動；redis 模式也套用到 forwarder 的 SQL group 與 stream group |
 | — | `APP_CONFIG` | 空 | 指定 base config 檔路徑（Taskfile 的 `CONFIG` var 會設它） |

@@ -40,3 +40,33 @@ func TestNew_UnsetServiceNameComesFromBuildInfo(t *testing.T) {
 		t.Errorf(`target_info lacks service_name="otel.test": %s`, info)
 	}
 }
+
+func TestResolveServiceName(t *testing.T) {
+	const argv0 = "/usr/local/bin/app"
+	for _, tc := range []struct {
+		name       string
+		configured string
+		mainPath   string
+		ok         bool
+		want       string
+	}{
+		{"configured wins", "custom", "example.com/repo/apps/rpc", true, "custom"},
+		{"rpc", "", "example.com/repo/apps/rpc", true, "rpc"},
+		{"worker", "", "example.com/repo/apps/worker", true, "worker"},
+		{"no build info", "", "example.com/repo/apps/rpc", false, "app"},
+		{"empty path", "", "", true, "app"},
+		{"built from a file list", "", "command-line-arguments", true, "app"},
+		{"test binary", "", "example.com/repo/pkgs/otel.test", true, "otel.test"},
+		{"v2 suffix", "", "example.com/repo/apps/worker/v2", true, "worker"},
+		{"v10 suffix", "", "example.com/repo/apps/worker/v10", true, "worker"},
+		{"v1 is a directory, not a major version", "", "example.com/repo/apps/v1", true, "v1"},
+		{"one element", "", "worker", true, "worker"},
+		{"only a version", "", "v2", true, "app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveServiceName(tc.configured, tc.mainPath, tc.ok, argv0); got != tc.want {
+				t.Errorf("resolveServiceName(%q, %q, %v) = %q, want %q", tc.configured, tc.mainPath, tc.ok, got, tc.want)
+			}
+		})
+	}
+}
