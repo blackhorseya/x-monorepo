@@ -552,10 +552,10 @@ tasks:
       - '{{.COMPOSE}} -f deployments/docker/docker-compose.yaml down -v'
 
   new-bc:
-    desc: 'task new-bc -- <name> [--events] → scaffold a bounded context (pkgs/, protos/, migration, one entry in each shared file), then gen, tidy, wire; a name must match scripts/bcs.jq'
+    desc: 'task new-bc -- <name> [--events] → scaffold a bounded context (pkgs/, protos/, migration, one entry in each shared file), then gen, tidy, wire; a name must match scripts/bcs.jq and not be v followed only by digits'
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
-        msg: 'usage: task new-bc -- <name> [--events]   (name: ^[a-z][a-z0-9]*$, at most 30 characters, not a Go keyword, not kernel or platform)'
+        msg: 'usage: task new-bc -- <name> [--events]   (name: ^[a-z][a-z0-9]*$, at most 30 characters, not a Go keyword, not kernel, platform or main, not v followed only by digits)'
     cmds:
       # every check runs before the first write; a failure after that leaves the files it names, undo with `git restore .` and `git clean -fd pkgs/<name> protos/<name>`
       - go run ./tools/newbc --root {{shellQuote .ROOT_DIR}} {{.CLI_ARGS}}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -40,7 +41,7 @@ type Plan struct {
 // data is what the templates see. Delimiters are <% %> because Go code is full of {{.
 type data struct {
 	Name      string // the BC: pkgs/<Name>, schema, proto package
-	Title     string // the aggregate: Name capitalised
+	Title     string // the aggregate: see title
 	Module    string // the repository's module path
 	GoVersion string
 	Events    bool
@@ -55,6 +56,24 @@ var reserved = map[string]string{
 }
 
 const maxNameLen = 30 // the name is a Postgres schema and part of every events_<topic> table name
+
+// majorVersion are the names Go cannot use for a module: it reads a module path ending in vN as a
+// major version, and pkgs/<name> is a module required at v0.0.0.
+var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
+
+// title capitalises the first letter of name and every letter that follows a digit, as protoc-gen-go
+// does with a name of lowercase letters and digits (w110demo → W110Demo). The templates write .Title
+// into the .proto files and also use it to refer to the generated Go code, so the two must agree.
+func title(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if 'a' <= c && c <= 'z' && (i == 0 || '0' <= b[i-1] && b[i-1] <= '9') {
+			b[i] = c - 'a' + 'A'
+		}
+	}
+
+	return string(b)
+}
 
 // Generate computes the plan. It reads the repository and writes nothing.
 func Generate(o Options) (*Plan, error) {
@@ -80,7 +99,7 @@ func Generate(o Options) (*Plan, error) {
 	if err := checkBCS(o, work); err != nil {
 		return nil, err
 	}
-	d := data{Name: o.Name, Title: strings.ToUpper(o.Name[:1]) + o.Name[1:], Module: module, GoVersion: work.Go.Version, Events: o.Events}
+	d := data{Name: o.Name, Title: title(o.Name), Module: module, GoVersion: work.Go.Version, Events: o.Events}
 
 	p := &Plan{New: map[string][]byte{}, Edit: map[string][]byte{}}
 	if err := p.render(d); err != nil {
@@ -98,6 +117,9 @@ func Generate(o Options) (*Plan, error) {
 func checkName(name string) error {
 	if why, ok := reserved[name]; ok {
 		return fmt.Errorf("name %q is reserved: %s", name, why)
+	}
+	if majorVersion.MatchString(name) {
+		return fmt.Errorf("name %q is reserved: Go reads a module path ending in vN as a major version, so pkgs/%s cannot be a module", name, name)
 	}
 	if token.IsKeyword(name) {
 		return fmt.Errorf("name %q is a Go keyword and cannot be a package name", name)
