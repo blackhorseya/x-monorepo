@@ -48,7 +48,7 @@ twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
 	var limit int
 	list := &cobra.Command{
 		Use:   "list [<bc>]",
-		Short: `parked messages of one BC, or of every BC in "poison --help" (ascending offset order per BC)`,
+		Short: `parked rows of one BC or all in "poison --help", by BC then offset`,
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			bcs := schemas

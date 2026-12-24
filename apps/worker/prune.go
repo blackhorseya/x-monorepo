@@ -33,8 +33,7 @@ func newPruneCmd(load func() (*config.AppConfig, error)) *cobra.Command {
 
   <bc>.events_<topic>  rows older than --older-than that are at or before every
                        remaining consumer group's cursor on the table. A table no
-                       group has a cursor on is skipped unless --unconsumed: with no
-                       cursor nothing proves it was read.
+                       group has a cursor on is skipped unless --unconsumed.
   <bc>.inbox           consumed message ids older than --older-than, except ids still
                        parked in a poison table (poison requeue republishes a message
                        under its original id; the inbox row is what keeps a BC that

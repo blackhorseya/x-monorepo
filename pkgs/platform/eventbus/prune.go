@@ -17,7 +17,7 @@ type PruneOptions struct {
 	OlderThan time.Duration
 	// Unconsumed also prunes topic tables no consumer group has a cursor on
 	// (a published-only topic, or a deployment whose worker never ran). Off
-	// by default: with no cursor there is no proof anything read the rows.
+	// by default.
 	Unconsumed bool
 	// DryRun counts instead of deleting.
 	DryRun bool
@@ -206,10 +206,10 @@ func PruneSchema(c context.Context, db *gorm.DB, schema string, opts PruneOption
 
 // PruneInbox deletes a bounded context's inbox rows (`<schema>.inbox`,
 // usecasex.Idempotent) older than olderThan, except the ids still parked in
-// the poison tables of poisonSchemas: `poison requeue` republishes a message under its original
-// id, and the inbox row is what stops a BC that already consumed it from
-// doing so again. All of poisonSchemas count, because BC A's inbox protects
-// against BC B's requeue.
+// the poison tables of poisonSchemas: `poison requeue` republishes a message
+// under its original id, and the inbox row is what stops a BC that already
+// consumed it from doing so again. All of poisonSchemas count, because BC A's
+// inbox protects against BC B's requeue.
 func PruneInbox(c context.Context, db *gorm.DB, schema string, olderThan time.Duration, poisonSchemas []string, dryRun bool) (PruneResult, error) {
 	res := PruneResult{Table: schema + ".inbox"}
 	if olderThan <= 0 {

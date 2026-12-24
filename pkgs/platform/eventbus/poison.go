@@ -36,8 +36,7 @@ type PoisonMessage struct {
 	Metadata message.Metadata
 }
 
-// poisonKeys is what PoisonQueue adds; Requeue strips them so the message
-// goes back as it was published.
+// poisonKeys is what PoisonQueue adds; Requeue strips them.
 var poisonKeys = []string{
 	middleware.ReasonForPoisonedKey,
 	middleware.PoisonedTopicKey,
