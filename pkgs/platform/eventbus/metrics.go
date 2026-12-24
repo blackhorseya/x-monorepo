@@ -112,11 +112,13 @@ type LagOptions struct {
 // eventbus_outbox_rows, eventbus_outbox_oldest_age_seconds, eventbus_outbox_held, eventbus_outbox_oldest_held_age_seconds,
 // eventbus_inbox_rows, eventbus_inbox_oldest_age_seconds.
 //
-// oldest_age past the retention prune runs with means prune is not running or
-// cannot delete; oldest_held_age growing for days while every configured
-// group's consumer.oldest_age stays low points at a group nobody runs any more
-// that still has a cursor (`worker prune --dry-run` names the furthest behind,
-// whatever the retention; --forget-group).
+// An oldest_age past the retention prune runs with, or a growing
+// oldest_held_age, has several possible causes, among them: prune not run or
+// failing, a cursor not past the row, a table without any cursor, a parked id
+// kept in the inbox, a long-open transaction. The number alone does not tell
+// them apart: check the prune job's last run, and the cursors of the groups that
+// `worker prune --older-than 720h --dry-run` summarizes in NOTE
+// (AdminService.Prune's blockers list them all).
 // held counts against every group in the offsets table, not only the ones
 // this process consumes with; a table without any cursor has 0 held.
 //
@@ -127,7 +129,9 @@ type LagOptions struct {
 // A group that has never subscribed is measured from the start of the table.
 // Redis lag is XINFO GROUPS lag (not yet delivered) + pending (delivered, not
 // acked); age is the older of the first undelivered entry and the oldest
-// pending one, both from the entry id's timestamp.
+// pending one, both from the entry id's timestamp. While Redis cannot report
+// lag (after XDEL / XTRIM) only pending is counted, so 0 does not show that the
+// group is caught up.
 //
 // Every replica reports the same numbers: aggregate with max, not sum. The
 // callback runs one query per cursor with a 5s budget; unregister the result

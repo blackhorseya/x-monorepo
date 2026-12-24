@@ -16,7 +16,7 @@ groups:
     folder: x-monorepo
     interval: 1m
     rules:
-      # Backlog is growing faster than the handlers drain it (or nobody is consuming).
+      # Backlog above the threshold for a consumer group.
       - uid: x-monorepo-eventbus-lag
         title: Eventbus consumer lag
         condition: C
@@ -44,13 +44,15 @@ groups:
         annotations:
           summary: "{{ $labels.consumer_group }} is {{ $values.A }} messages behind on {{ $labels.topic }}"
           description: >-
-            eventbus_consumer_lag has been above 100 for 5 minutes. Either the handlers are slower than the producers
-            (scale the worker: replicas sharing worker.consumer_group split the work) or no worker is consuming
-            this group. Oldest-age tells which: a growing age with a flat lag means the backlog's head is not moving.
+            eventbus_consumer_lag has been above 100 for 5 minutes. Possible causes include handlers slower than the
+            producers, consumption that has stopped, or a burst that is still being drained. To tell them apart, check
+            whether the group's cursor (the `_offsets` table beside the topic's outbox table; XINFO GROUPS on redis) and
+            its "message" log lines (the forwarder group logs none) are advancing — lag and oldest age alone do not show
+            it. Whether adding worker replicas helps depends on the broker (docs/operations.md).
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "25"
 
-      # The head of the queue is old: consumption stalled, whatever the count says.
+      # The oldest message of the backlog is old, whatever the count says.
       - uid: x-monorepo-eventbus-stale
         title: Eventbus consumer stalled
         condition: C
@@ -79,9 +81,10 @@ groups:
           summary: "oldest message in the backlog of {{ $labels.consumer_group }} on {{ $labels.topic }} is {{ $values.A }}s old"
           description: >-
             eventbus_consumer_oldest_age_seconds has been above 10 minutes for 5 minutes: the oldest message of the group's
-            backlog on this topic has waited that long. Check the worker is running and healthy, then its logs for the handler
-            (one "message" line per attempt) — a message that keeps failing is retried then parked on the poison
-            table, so a *stuck* head usually means the subscriber itself is blocked (DB / Redis connectivity).
+            backlog on this topic has waited that long. Possible causes include consumption that has stopped (worker
+            down, DB / Redis unreachable), a slow or retrying handler, or an older backlog still being drained. To tell
+            them apart, check that the worker is running, its "message" log lines (one per handler attempt; the forwarder
+            group logs none), and whether the group's cursor is advancing.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "26"
 
@@ -119,8 +122,7 @@ groups:
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "27"
 
-      # Retention is overdue: the oldest row still in an outbox / inbox table is older than prune should
-      # allow — prune is not running, or something holds the rows back (see the next rule).
+      # The oldest row still in an outbox / inbox table is older than the retention allows for.
       - uid: x-monorepo-eventbus-retention
         title: Eventbus retention overdue
         condition: C
@@ -149,17 +151,21 @@ groups:
           summary: "oldest row in {{ $labels.table }} is {{ $values.A }}s old"
           description: >-
             The oldest row still in the table is older than 45 days (1.5× the `task prune -- --older-than 720h`
-            example — set this to 1.5× whatever your prune job uses). Either prune is not scheduled, or it runs and
-            cannot delete: `task prune -- --older-than 720h --dry-run` says which, its NOTE column summarizes the consumer
-            groups with unread rows ("held back by" = past the retention); the `blockers` of a dry run of `AdminService.Prune` list them all
-            (`/api/admin.v1.AdminService/Prune` with `dry_run: true` and `bounded_context: <schema>`, the part of the table
-            name before the dot). A poison row's inbox id is kept on purpose (it can be requeued any time).
+            example — set this to 1.5× whatever your prune job uses). Possible causes include a prune job that is not
+            scheduled or is failing, a consumer group's cursor that has not passed the row, an outbox table no group has a
+            cursor on (skipped without --unconsumed), an inbox id kept for a row still on a poison table, or a job running
+            with a longer --older-than. To tell them apart, check the job's last run, then
+            `task prune -- --older-than 720h --dry-run`: per table it shows the rows it would delete, why a table is
+            skipped, and in NOTE a summary of the groups with unread rows ("held back by" = past the retention). The
+            `blockers` of a dry run of `AdminService.Prune` list those groups in full
+            (`/api/admin.v1.AdminService/Prune` with `dry_run: true` and `bounded_context: <schema>`, the part of the
+            table name before the dot).
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 
-      # Rows are held back by a consumer group whose cursor is behind — while the lag rules above only
-      # watch the groups this worker is configured with, this one sees every cursor in the offsets table,
-      # so a group from a renamed worker.consumer_group or an E2E run shows up here and nowhere else.
+      # A row more than a day old that some consumer group's cursor has not passed. The lag rules above watch the
+      # cursors this worker is configured with; held counts every cursor in the offsets table (a group from a
+      # renamed worker.consumer_group or an E2E run too).
       - uid: x-monorepo-eventbus-held
         title: Eventbus rows held by a stale consumer group
         condition: C
@@ -187,19 +193,21 @@ groups:
         annotations:
           summary: "a consumer group's cursor has not passed a {{ $values.A }}s old row on {{ $labels.table }}"
           description: >-
-            Some consumer group's cursor on this table is more than a day behind, so prune keeps everything after
-            it. If "Eventbus consumer stalled" is not firing, the group is likely one no worker runs any more (an old
-            worker.consumer_group, a `test-<ts>.*` group from an E2E run): `task prune -- --older-than 720h --dry-run`
-            summarizes in NOTE the groups with unread rows and the age of each one's oldest — the stale group is the one
-            days behind, under "held back by" once past the retention, "behind" before that — then
-            `--forget-group <name>` deletes its cursor so it no longer holds rows back
-            (or `AdminService.Prune` with `forget_groups: [<name>]`, `dry_run: true` first).
-            If it is a live group, fix consumption first — forgetting a live group makes it restart from
+            The oldest row that some consumer group's cursor on this table has not passed was written more than a day
+            ago; prune keeps it. Possible causes include a group no worker runs any more (an old worker.consumer_group,
+            a `test-<ts>.*` group from an E2E run), a live group that has stopped or is still draining an old backlog, or
+            a long-open write transaction (rows behind it are not delivered, and consumer lag does not count them). To
+            tell them apart, run `task prune -- --older-than 720h --dry-run`: NOTE summarizes the groups with unread
+            rows ("held back by" once past the retention, "behind" before that) and the `blockers` of a dry run of
+            `AdminService.Prune` list them all. Then check whether a worker is configured to run that group, whether
+            its cursor is advancing, and pg_stat_activity for old transactions. For a group that will not run again,
+            `--forget-group <name>` deletes its cursor so it no longer holds rows back (or `AdminService.Prune` with
+            `forget_groups: [<name>]`, `dry_run: true` first). Forgetting a live group makes it restart from
             worker.start_from.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 
-      # No lag series at all: no worker is exporting, so the rules above cannot fire either.
+      # No lag series at all: the lag rules above have nothing to evaluate.
       - uid: x-monorepo-eventbus-absent
         title: Eventbus metrics absent
         condition: C
@@ -226,8 +234,10 @@ groups:
         annotations:
           summary: "no worker has exported eventbus_consumer_lag for 10 minutes"
           description: >-
-            The lag and poison rules are silent without this series. Either no worker is running, or its OTLP
-            export is not reaching the collector (otel.endpoint).
+            There is no eventbus_consumer_lag series. Possible causes include no worker running, an OTLP export that does
+            not reach the collector (otel.endpoint), a worker with no consumers registered, or failing lag queries. To
+            tell them apart, check the worker process, its otel.endpoint, whether any bounded context registers a
+            consumer, and the worker's log.
 
   - orgId: 1
     name: rpc-auth

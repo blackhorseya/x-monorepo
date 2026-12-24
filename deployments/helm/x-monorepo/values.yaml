@@ -91,8 +91,8 @@ config:
     format: json
   otel:
     # OTLP/gRPC collector. Empty = telemetry off: the worker has no HTTP server, so without this
-    # it exports NOTHING — no consumer lag, no outbox / inbox gauges, so none of the eventbus
-    # alerts can fire. rpc still serves /api/metrics for a Prometheus scrape.
+    # it exports NOTHING — no consumer lag, no outbox / inbox gauges.
+    # rpc still serves /api/metrics for a Prometheus scrape.
     endpoint: ""
     insecure: true
   worker:
@@ -207,7 +207,7 @@ worker:
   # Replicas share config.worker.consumer_group, so adding one splits the work. What to scale
   # on: handlers are DB-bound, so CPU stays low while the backlog grows — `lag` (KEDA
   # ScaledObject on eventbus_consumer_lag from Prometheus; needs the KEDA operator and the
-  # worker exporting over OTLP) is the signal that means something; `cpu` is a plain HPA for
+  # worker exporting over OTLP) scales on the backlog; `cpu` is a plain HPA for
   # clusters without KEDA. Either way replicaCount is ignored when enabled.
   autoscaling:
     enabled: false
@@ -274,9 +274,9 @@ migrate:
 # `worker prune --older-than <olderThan>`: prunes outbox and inbox rows older than this.
 # The "Eventbus retention overdue" alert
 # (deployments/docker/grafana/provisioning/alerting.yaml) fires at 45d = 1.5 × 720h: move both
-# together. Outbox rows past any remaining consumer group's cursor are kept; the alert "rows
-# held by a stale consumer group" says which table, a dry run which groups, forgetGroups
-# removes a group's cursor. The same thing ad hoc, without kubectl: AdminService.Prune — dry
+# together. Outbox rows past any remaining consumer group's cursor are kept. forgetGroups removes
+# the cursor of a group that will not run again (the blockers of an AdminService.Prune dry run list
+# the groups with unread rows). The same thing ad hoc, without kubectl: AdminService.Prune — dry
 # run, forget, small runs.
 prune:
   enabled: true
