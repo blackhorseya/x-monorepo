@@ -33,7 +33,7 @@ type PoisonMessage struct {
 	Offset         int64                  `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"`
 	Uuid           string                 `protobuf:"bytes,3,opt,name=uuid,proto3" json:"uuid,omitempty"`
 	ParkedAt       *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=parked_at,json=parkedAt,proto3" json:"parked_at,omitempty"`
-	// topic it was consumed from and will be requeued to.
+	// topic it was consumed from, where a requeue sends it.
 	Topic string `protobuf:"bytes,5,opt,name=topic,proto3" json:"topic,omitempty"`
 	// handler that gave up on it and the last error.
 	Handler string `protobuf:"bytes,6,opt,name=handler,proto3" json:"handler,omitempty"`
@@ -141,7 +141,8 @@ func (x *PoisonMessage) GetPayload() []byte {
 
 type ListPoisonRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Schema name of the BC ("orders"); empty = every BC the server hosts.
+	// Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+	// that register a poison schema.
 	BoundedContext string `protobuf:"bytes,1,opt,name=bounded_context,json=boundedContext,proto3" json:"bounded_context,omitempty"`
 	// Rows per BC, oldest first; 0 = server default (50), at most 500.
 	Limit         int32 `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
@@ -546,7 +547,8 @@ func (x *DropPoisonResponse) GetCount() int32 {
 
 type PruneRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Schema name of the BC ("orders"); empty = every BC the server hosts.
+	// Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+	// that register a poison schema.
 	BoundedContext string `protobuf:"bytes,1,opt,name=bounded_context,json=boundedContext,proto3" json:"bounded_context,omitempty"`
 	// Rows younger than this are kept whatever their state. Required, positive.
 	OlderThan *durationpb.Duration `protobuf:"bytes,2,opt,name=older_than,json=olderThan,proto3" json:"older_than,omitempty"`
@@ -559,7 +561,7 @@ type PruneRequest struct {
 	// rows back (an E2E run, a renamed worker.consumer_group); a group that
 	// comes back starts over as a new group.
 	ForgetGroups []string `protobuf:"bytes,5,rep,name=forget_groups,json=forgetGroups,proto3" json:"forget_groups,omitempty"`
-	// Rows per DELETE statement; 0 = server default (10000).
+	// Rows per DELETE statement on the outbox tables; 0 = server default (10000).
 	BatchSize     int32 `protobuf:"varint,6,opt,name=batch_size,json=batchSize,proto3" json:"batch_size,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -644,7 +646,7 @@ type PruneTable struct {
 	Table string `protobuf:"bytes,1,opt,name=table,proto3" json:"table,omitempty"`
 	// Rows deleted — or, dry run, that would be.
 	Rows int64 `protobuf:"varint,2,opt,name=rows,proto3" json:"rows,omitempty"`
-	// Why nothing was touched; empty when the table was pruned.
+	// Why the table was skipped; empty when it was not.
 	Skipped string `protobuf:"bytes,3,opt,name=skipped,proto3" json:"skipped,omitempty"`
 	// Consumer groups with unread rows on the table, oldest unread first,
 	// whatever the rows' age; the ones whose oldest_unread is past older_than

@@ -76,26 +76,26 @@ var (
 
 // AdminServiceClient is a client for the admin.v1.AdminService service.
 type AdminServiceClient interface {
-	// ListPoison returns the messages parked on one BC's poison table, oldest
-	// first (nothing consumes it, so this is the whole backlog).
+	// ListPoison returns parked messages, oldest first within each BC.
 	ListPoison(context.Context, *v1.ListPoisonRequest) (*v1.ListPoisonResponse, error)
 	// GetPoison returns one parked message in full (metadata + payload).
 	GetPoison(context.Context, *v1.GetPoisonRequest) (*v1.GetPoisonResponse, error)
 	// RequeuePoison publishes parked messages back onto the topic each was
 	// consumed from (same message id, poison metadata removed) and unparks
 	// them in the same transaction. Every consumer group behind the topic
-	// handles them again; a message that fails again is parked again.
+	// receives them again.
 	RequeuePoison(context.Context, *v1.RequeuePoisonRequest) (*v1.RequeuePoisonResponse, error)
 	// DropPoison deletes parked messages for good.
 	DropPoison(context.Context, *v1.DropPoisonRequest) (*v1.DropPoisonResponse, error)
 	// Prune is `worker prune` over RPC: per bounded context, delete the outbox
 	// rows older than older_than that every consumer group with a cursor has
-	// acknowledged, and the consumed inbox rows older than that (ids still
-	// parked in a poison table excepted). Poison tables are never pruned here.
+	// acknowledged (a table with no cursor only with unconsumed), and the
+	// consumed inbox rows older than that (ids still parked in a poison table
+	// excepted). Poison tables are never pruned here.
 	// The call runs under the server's http.timeout: it is the operator's path
 	// for a dry run, for forgetting a stale group and for routine runs — a big
 	// first backlog belongs to the CLI / CronJob (deleted batches stay deleted
-	// on DEADLINE_EXCEEDED, only the counts are lost; re-running is safe).
+	// on DEADLINE_EXCEEDED; re-running is safe).
 	Prune(context.Context, *v1.PruneRequest) (*v1.PruneResponse, error)
 }
 
@@ -107,26 +107,26 @@ func NewAdminServiceClient(client *connect.Client) AdminServiceClient {
 
 // AdminServiceHandler is an implementation of the admin.v1.AdminService service.
 type AdminServiceHandler interface {
-	// ListPoison returns the messages parked on one BC's poison table, oldest
-	// first (nothing consumes it, so this is the whole backlog).
+	// ListPoison returns parked messages, oldest first within each BC.
 	ListPoison(context.Context, *v1.ListPoisonRequest) (*v1.ListPoisonResponse, error)
 	// GetPoison returns one parked message in full (metadata + payload).
 	GetPoison(context.Context, *v1.GetPoisonRequest) (*v1.GetPoisonResponse, error)
 	// RequeuePoison publishes parked messages back onto the topic each was
 	// consumed from (same message id, poison metadata removed) and unparks
 	// them in the same transaction. Every consumer group behind the topic
-	// handles them again; a message that fails again is parked again.
+	// receives them again.
 	RequeuePoison(context.Context, *v1.RequeuePoisonRequest) (*v1.RequeuePoisonResponse, error)
 	// DropPoison deletes parked messages for good.
 	DropPoison(context.Context, *v1.DropPoisonRequest) (*v1.DropPoisonResponse, error)
 	// Prune is `worker prune` over RPC: per bounded context, delete the outbox
 	// rows older than older_than that every consumer group with a cursor has
-	// acknowledged, and the consumed inbox rows older than that (ids still
-	// parked in a poison table excepted). Poison tables are never pruned here.
+	// acknowledged (a table with no cursor only with unconsumed), and the
+	// consumed inbox rows older than that (ids still parked in a poison table
+	// excepted). Poison tables are never pruned here.
 	// The call runs under the server's http.timeout: it is the operator's path
 	// for a dry run, for forgetting a stale group and for routine runs — a big
 	// first backlog belongs to the CLI / CronJob (deleted batches stay deleted
-	// on DEADLINE_EXCEEDED, only the counts are lost; re-running is safe).
+	// on DEADLINE_EXCEEDED; re-running is safe).
 	Prune(context.Context, *v1.PruneRequest) (*v1.PruneResponse, error)
 }
 

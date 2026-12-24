@@ -43,7 +43,7 @@ export type PoisonMessage = Message<"admin.v1.PoisonMessage"> & {
   parkedAt?: Timestamp;
 
   /**
-   * topic it was consumed from and will be requeued to.
+   * topic it was consumed from, where a requeue sends it.
    *
    * @generated from field: string topic = 5;
    */
@@ -88,7 +88,8 @@ export const PoisonMessageSchema: GenMessage<PoisonMessage> = /*@__PURE__*/
  */
 export type ListPoisonRequest = Message<"admin.v1.ListPoisonRequest"> & {
   /**
-   * Schema name of the BC ("orders"); empty = every BC the server hosts.
+   * Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+   * that register a poison schema.
    *
    * @generated from field: string bounded_context = 1;
    */
@@ -263,7 +264,8 @@ export const DropPoisonResponseSchema: GenMessage<DropPoisonResponse> = /*@__PUR
  */
 export type PruneRequest = Message<"admin.v1.PruneRequest"> & {
   /**
-   * Schema name of the BC ("orders"); empty = every BC the server hosts.
+   * Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+   * that register a poison schema.
    *
    * @generated from field: string bounded_context = 1;
    */
@@ -301,7 +303,7 @@ export type PruneRequest = Message<"admin.v1.PruneRequest"> & {
   forgetGroups: string[];
 
   /**
-   * Rows per DELETE statement; 0 = server default (10000).
+   * Rows per DELETE statement on the outbox tables; 0 = server default (10000).
    *
    * @generated from field: int32 batch_size = 6;
    */
@@ -336,7 +338,7 @@ export type PruneTable = Message<"admin.v1.PruneTable"> & {
   rows: bigint;
 
   /**
-   * Why nothing was touched; empty when the table was pruned.
+   * Why the table was skipped; empty when it was not.
    *
    * @generated from field: string skipped = 3;
    */
@@ -424,19 +426,18 @@ export const PruneResponseSchema: GenMessage<PruneResponse> = /*@__PURE__*/
 
 /**
  * AdminService is the operator side of the platform: the poison queues and
- * the outbox / inbox retention (platform/eventbus) of every bounded context
- * the server hosts. It is not part of any BC's contract. Access: every method
- * declares the platform.admin permission, which is the auth.admin_role role.
- * With auth on, an authenticated caller without it gets PERMISSION_DENIED
- * (x-error-code auth.permission_denied) and an anonymous one UNAUTHENTICATED;
- * with auth.mode off everything is open, like the rest.
+ * the outbox / inbox retention (platform/eventbus) of the hosted bounded
+ * contexts that register a poison schema. It is not part of any BC's contract.
+ * Access: every method declares the platform.admin permission, which is the
+ * auth.admin_role role. With auth on, past the rate limit, an authenticated
+ * caller without it gets PERMISSION_DENIED and an anonymous one
+ * UNAUTHENTICATED; with auth.mode off everything is open, like the rest.
  *
  * @generated from service admin.v1.AdminService
  */
 export const AdminService: GenService<{
   /**
-   * ListPoison returns the messages parked on one BC's poison table, oldest
-   * first (nothing consumes it, so this is the whole backlog).
+   * ListPoison returns parked messages, oldest first within each BC.
    *
    * @generated from rpc admin.v1.AdminService.ListPoison
    */
@@ -459,7 +460,7 @@ export const AdminService: GenService<{
    * RequeuePoison publishes parked messages back onto the topic each was
    * consumed from (same message id, poison metadata removed) and unparks
    * them in the same transaction. Every consumer group behind the topic
-   * handles them again; a message that fails again is parked again.
+   * receives them again.
    *
    * @generated from rpc admin.v1.AdminService.RequeuePoison
    */
@@ -481,12 +482,13 @@ export const AdminService: GenService<{
   /**
    * Prune is `worker prune` over RPC: per bounded context, delete the outbox
    * rows older than older_than that every consumer group with a cursor has
-   * acknowledged, and the consumed inbox rows older than that (ids still
-   * parked in a poison table excepted). Poison tables are never pruned here.
+   * acknowledged (a table with no cursor only with unconsumed), and the
+   * consumed inbox rows older than that (ids still parked in a poison table
+   * excepted). Poison tables are never pruned here.
    * The call runs under the server's http.timeout: it is the operator's path
    * for a dry run, for forgetting a stale group and for routine runs — a big
    * first backlog belongs to the CLI / CronJob (deleted batches stay deleted
-   * on DEADLINE_EXCEEDED, only the counts are lost; re-running is safe).
+   * on DEADLINE_EXCEEDED; re-running is safe).
    *
    * @generated from rpc admin.v1.AdminService.Prune
    */
