@@ -119,7 +119,7 @@ appVersion 2.0.10 及更早的 image，沒設 `otel.service_name` 時 `service.n
   - values 設 `config.otel.service_name: app`：寫進共用的 ConfigMap，rpc、worker、prune CronJob 都是 `app`。
   - `rpc.extraEnv`／`worker.extraEnv` 設 `APP_OTEL_SERVICE_NAME`：只蓋到各自的 Deployment，**蓋不到 prune CronJob**（它仍是 `worker`）。環境變數優先於設定檔。
 - **退回舊 image**：名稱變回 `app`。
-- **新舊名稱並存**：舊程序停掉後，它最後送出的值在 Prometheus instant query 仍查得到約 5 分鐘（本 repo compose 用的 `grafana/otel-lgtm` 上實測），所以剛升級完會同時看到 `app` 與新名稱。
+- **升級前後的資料**：已經寫進去的 `app` series 與 log 不會改名，查詢的時間範圍跨過升級時點時，新舊名稱都要比對（`job=~"app|rpc"`）。停掉的程序最後送出的值，在 Prometheus instant query 仍查得到約 5 分鐘（本 repo compose 用的 `grafana/otel-lgtm` 上，以停掉的 `worker prune` 實測）。滾動升級期間的情形沒有實測。
 
 ### Upgrade notes — chart 0.4.0：secret 改由 config overlay 提供（#627）
 

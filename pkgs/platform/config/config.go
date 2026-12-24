@@ -271,8 +271,8 @@ type Redis struct {
 type OTel struct {
 	Endpoint string `mapstructure:"endpoint"` // host:port, e.g. 127.0.0.1:4317
 	Insecure bool   `mapstructure:"insecure"` // plaintext gRPC (local collectors)
-	// ServiceName becomes service.name (Prometheus job); empty = the main package's directory name
-	// (rpc, worker), or the executable name when the build info has none.
+	// ServiceName becomes service.name (Prometheus job); empty = the last element of the main package
+	// path (rpc, worker; a trailing vN is skipped), or the executable name when the build info gives none.
 	ServiceName string `mapstructure:"service_name"`
 }
 

@@ -57,6 +57,7 @@ func TestResolveServiceName(t *testing.T) {
 		{"empty path", "", "", true, "app"},
 		{"built from a file list", "", "command-line-arguments", true, "app"},
 		{"test binary", "", "example.com/repo/pkgs/otel.test", true, "otel.test"},
+		{"test binary of a v2 directory", "", "example.com/repo/pkgs/foo/v2.test", true, "v2.test"},
 		{"v2 suffix", "", "example.com/repo/apps/worker/v2", true, "worker"},
 		{"v10 suffix", "", "example.com/repo/apps/worker/v10", true, "worker"},
 		{"v1 is a directory, not a major version", "", "example.com/repo/apps/v1", true, "v1"},
