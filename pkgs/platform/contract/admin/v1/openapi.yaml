@@ -82,14 +82,16 @@ components:
         boundedContext:
           type: string
           title: bounded_context
-          description: Schema name of the BC ("orders"); empty = every BC the server hosts.
+          description: |-
+            Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+             that register a poison schema.
         limit:
           type: integer
           title: limit
           maximum: 500
           minimum: 0
           format: int32
-          description: Rows per BC, oldest first; 0 = server default (50), at most 500.
+          description: Rows per BC, in ascending offset order; 0 = server default (50), at most 500.
       title: ListPoisonRequest
       additionalProperties: false
     admin.v1.ListPoisonResponse:
@@ -122,7 +124,7 @@ components:
         topic:
           type: string
           title: topic
-          description: topic it was consumed from and will be requeued to.
+          description: topic it was consumed from, where a requeue sends it.
         handler:
           type: string
           title: handler
@@ -173,7 +175,9 @@ components:
         boundedContext:
           type: string
           title: bounded_context
-          description: Schema name of the BC ("orders"); empty = every BC the server hosts.
+          description: |-
+            Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+             that register a poison schema.
         olderThan:
           allOf:
             - $ref: '#/components/schemas/google.protobuf.Duration'
@@ -207,7 +211,7 @@ components:
           maximum: 100000
           minimum: 0
           format: int32
-          description: Rows per DELETE statement; 0 = server default (10000).
+          description: Rows per DELETE statement on the outbox tables; 0 = server default (10000).
       title: PruneRequest
       required:
         - olderThan
@@ -242,7 +246,7 @@ components:
         skipped:
           type: string
           title: skipped
-          description: Why nothing was touched; empty when the table was pruned.
+          description: Why the table was skipped; empty when it was not.
         blockers:
           type: array
           items:
@@ -458,9 +462,7 @@ paths:
       tags:
         - admin.v1.AdminService
       summary: ListPoison
-      description: |-
-        ListPoison returns the messages parked on one BC's poison table, oldest
-         first (nothing consumes it, so this is the whole backlog).
+      description: ListPoison returns parked messages, in ascending offset order within each BC.
       operationId: admin.v1.AdminService.ListPoison
       parameters:
         - name: Connect-Protocol-Version
@@ -501,13 +503,14 @@ paths:
       summary: Prune
       description: |-
         Prune is `worker prune` over RPC: per bounded context, delete the outbox
-         rows older than older_than that every consumer group with a cursor has
-         acknowledged, and the consumed inbox rows older than that (ids still
-         parked in a poison table excepted). Poison tables are never pruned here.
+         rows older than older_than that are at or before every remaining consumer
+         group's cursor (a table with no cursor only with unconsumed), and the
+         consumed inbox rows older than that (ids still parked in a poison table
+         excepted). Poison tables are never pruned here.
          The call runs under the server's http.timeout: it is the operator's path
          for a dry run, for forgetting a stale group and for routine runs — a big
          first backlog belongs to the CLI / CronJob (deleted batches stay deleted
-         on DEADLINE_EXCEEDED, only the counts are lost; re-running is safe).
+         on DEADLINE_EXCEEDED; re-running is safe).
       operationId: admin.v1.AdminService.Prune
       parameters:
         - name: Connect-Protocol-Version
@@ -549,8 +552,8 @@ paths:
       description: |-
         RequeuePoison publishes parked messages back onto the topic each was
          consumed from (same message id, poison metadata removed) and unparks
-         them in the same transaction. Every consumer group behind the topic
-         handles them again; a message that fails again is parked again.
+         them in the same transaction. The topic is shared: every consumer group
+         behind it may receive them again, not only the one that failed.
       operationId: admin.v1.AdminService.RequeuePoison
       parameters:
         - name: Connect-Protocol-Version
@@ -588,9 +591,9 @@ tags:
   - name: admin.v1.AdminService
     description: |-
       AdminService is the operator side of the platform: the poison queues and
-       the outbox / inbox retention (platform/eventbus) of every bounded context
-       the server hosts. It is not part of any BC's contract. Access: every method
-       declares the platform.admin permission, which is the auth.admin_role role.
-       With auth on, an authenticated caller without it gets PERMISSION_DENIED
-       (x-error-code auth.permission_denied) and an anonymous one UNAUTHENTICATED;
-       with auth.mode off everything is open, like the rest.
+       the outbox / inbox retention (platform/eventbus) of the hosted bounded
+       contexts that register a poison schema. It is not part of any BC's contract.
+       Access: every method declares the platform.admin permission, which is the
+       auth.admin_role role. With auth on, past the rate limit, an authenticated
+       caller without it gets PERMISSION_DENIED and an anonymous one
+       UNAUTHENTICATED; with auth.mode off everything is open, like the rest.

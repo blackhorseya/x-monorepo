@@ -8,15 +8,14 @@ import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
 // AdminService is the operator side of the platform: the poison queues and
-// the outbox / inbox retention (platform/eventbus) of every bounded context
-// the server hosts. It is not part of any BC's contract. Access: every method
-// declares the platform.admin permission, which is the auth.admin_role role.
-// With auth on, an authenticated caller without it gets PERMISSION_DENIED
-// (x-error-code auth.permission_denied) and an anonymous one UNAUTHENTICATED;
-// with auth.mode off everything is open, like the rest.
+// the outbox / inbox retention (platform/eventbus) of the hosted bounded
+// contexts that register a poison schema. It is not part of any BC's contract.
+// Access: every method declares the platform.admin permission, which is the
+// auth.admin_role role. With auth on, past the rate limit, an authenticated
+// caller without it gets PERMISSION_DENIED and an anonymous one
+// UNAUTHENTICATED; with auth.mode off everything is open, like the rest.
 service AdminService {
-  // ListPoison returns the messages parked on one BC's poison table, oldest
-  // first (nothing consumes it, so this is the whole backlog).
+  // ListPoison returns parked messages, in ascending offset order within each BC.
   rpc ListPoison(ListPoisonRequest) returns (ListPoisonResponse) {
     option (common.v1.authz) = {
       rules: {
@@ -38,8 +37,8 @@ service AdminService {
   }
   // RequeuePoison publishes parked messages back onto the topic each was
   // consumed from (same message id, poison metadata removed) and unparks
-  // them in the same transaction. Every consumer group behind the topic
-  // handles them again; a message that fails again is parked again.
+  // them in the same transaction. The topic is shared: every consumer group
+  // behind it may receive them again, not only the one that failed.
   rpc RequeuePoison(RequeuePoisonRequest) returns (RequeuePoisonResponse) {
     option (common.v1.authz) = {
       rules: {
@@ -60,13 +59,14 @@ service AdminService {
     };
   }
   // Prune is `worker prune` over RPC: per bounded context, delete the outbox
-  // rows older than older_than that every consumer group with a cursor has
-  // acknowledged, and the consumed inbox rows older than that (ids still
-  // parked in a poison table excepted). Poison tables are never pruned here.
+  // rows older than older_than that are at or before every remaining consumer
+  // group's cursor (a table with no cursor only with unconsumed), and the
+  // consumed inbox rows older than that (ids still parked in a poison table
+  // excepted). Poison tables are never pruned here.
   // The call runs under the server's http.timeout: it is the operator's path
   // for a dry run, for forgetting a stale group and for routine runs — a big
   // first backlog belongs to the CLI / CronJob (deleted batches stay deleted
-  // on DEADLINE_EXCEEDED, only the counts are lost; re-running is safe).
+  // on DEADLINE_EXCEEDED; re-running is safe).
   rpc Prune(PruneRequest) returns (PruneResponse) {
     option (common.v1.authz) = {
       rules: {
@@ -85,7 +85,7 @@ message PoisonMessage {
   int64 offset = 2;
   string uuid = 3;
   google.protobuf.Timestamp parked_at = 4;
-  // topic it was consumed from and will be requeued to.
+  // topic it was consumed from, where a requeue sends it.
   string topic = 5;
   // handler that gave up on it and the last error.
   string handler = 6;
@@ -97,9 +97,10 @@ message PoisonMessage {
 }
 
 message ListPoisonRequest {
-  // Schema name of the BC ("orders"); empty = every BC the server hosts.
+  // Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+  // that register a poison schema.
   string bounded_context = 1;
-  // Rows per BC, oldest first; 0 = server default (50), at most 500.
+  // Rows per BC, in ascending offset order; 0 = server default (50), at most 500.
   int32 limit = 2 [(buf.validate.field).int32 = {
     gte: 0
     lte: 500
@@ -153,7 +154,8 @@ message DropPoisonResponse {
 }
 
 message PruneRequest {
-  // Schema name of the BC ("orders"); empty = every BC the server hosts.
+  // Schema name of the BC ("orders"); empty = all the hosted bounded contexts
+  // that register a poison schema.
   string bounded_context = 1;
   // Rows younger than this are kept whatever their state. Required, positive.
   google.protobuf.Duration older_than = 2 [
@@ -169,7 +171,7 @@ message PruneRequest {
   // rows back (an E2E run, a renamed worker.consumer_group); a group that
   // comes back starts over as a new group.
   repeated string forget_groups = 5 [(buf.validate.field).repeated.items.string.min_len = 1];
-  // Rows per DELETE statement; 0 = server default (10000).
+  // Rows per DELETE statement on the outbox tables; 0 = server default (10000).
   int32 batch_size = 6 [(buf.validate.field).int32 = {
     gte: 0
     lte: 100000
@@ -182,7 +184,7 @@ message PruneTable {
   string table = 1;
   // Rows deleted — or, dry run, that would be.
   int64 rows = 2;
-  // Why nothing was touched; empty when the table was pruned.
+  // Why the table was skipped; empty when it was not.
   string skipped = 3;
   // Consumer groups with unread rows on the table, oldest unread first,
   // whatever the rows' age; the ones whose oldest_unread is past older_than
