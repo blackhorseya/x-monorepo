@@ -221,7 +221,7 @@ worker:
       # namespace, so a bare Service name does not resolve: use <svc>.<namespace>.svc (the
       # chart refuses an address whose host has no dot).
       prometheusAddress: http://prometheus.monitoring.svc:9090
-      # Unacked messages per replica to aim for; scale out above it. The worst group counts
+      # eventbus_consumer_lag per replica to aim for; scale out above it. The worst group counts
       # (max over topics / groups: the gauges are per replica, never sum them).
       threshold: 100
       # Query override; empty = max over every consumer group of this consumer_group prefix.
@@ -271,12 +271,13 @@ migrate:
     requests: { cpu: 50m, memory: 64Mi }
     limits: { memory: 128Mi }
 
-# `worker prune --older-than <olderThan>`: deletes outbox rows every consumer group has acked
-# and inbox rows older than this. The "Eventbus retention overdue" alert
+# `worker prune --older-than <olderThan>`: prunes outbox and inbox rows older than this.
+# The "Eventbus retention overdue" alert
 # (deployments/docker/grafana/provisioning/alerting.yaml) fires at 45d = 1.5 × 720h: move both
-# together. Rows a group has not acked are never deleted; the alert "rows held by a stale
-# consumer group" tells you which group, forgetGroups removes its cursor. The same thing
-# ad hoc, without kubectl: AdminService.Prune — dry run, forget, small runs.
+# together. Outbox rows past any remaining consumer group's cursor are kept; the alert "rows
+# held by a stale consumer group" says which table, a dry run which groups, forgetGroups
+# removes a group's cursor. The same thing ad hoc, without kubectl: AdminService.Prune — dry
+# run, forget, small runs.
 prune:
   enabled: true
   schedule: "17 3 * * *"
