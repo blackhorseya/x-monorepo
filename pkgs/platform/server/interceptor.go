@@ -14,10 +14,10 @@ import (
 // Auth values of the `auth` field on the rpc access line: how the caller was
 // established. MethodAPIKey / MethodJWT (auth.go) are the authenticated ones.
 const (
-	// AuthAnonymous: no credential (auth.mode off or optional), or the
-	// credential was rejected (the line's code says so).
+	// AuthAnonymous: auth accepted no credential (none sent, a rejected one, or
+	// auth never ran).
 	AuthAnonymous = "anonymous"
-	// AuthPublic: the method is declared public, nothing was checked.
+	// AuthPublic: auth let a public method through without checking anything.
 	AuthPublic = "public"
 )
 
@@ -31,8 +31,8 @@ type access struct {
 
 type accessKey struct{}
 
-// recordAuth notes on the access line how the caller was established and,
-// when authenticated, who. No-op outside the logging interceptor.
+// recordAuth notes on the access line how the caller was established and, when
+// there is a principal, its subject. No-op outside the logging interceptor.
 func recordAuth(c context.Context, method, sub string) {
 	if a, ok := c.Value(accessKey{}).(*access); ok {
 		a.auth, a.sub = method, sub
@@ -40,11 +40,11 @@ func recordAuth(c context.Context, method, sub string) {
 }
 
 // NewLoggingInterceptor injects a per-request logger and logs transport-level
-// facts (procedure, protocol, code, request_id, trace_id when a span is active)
-// plus who called: `auth` (api_key / jwt / anonymous / public) and, when a
-// credential was verified, `sub` — the audit trail of every RPC, including
-// the rejected ones (code unauthenticated, auth anonymous). Use-case-level
-// logging is a usecasex decorator.
+// facts (procedure, protocol, code, and request_id / trace_id when the call has
+// them) plus who called: `auth` (api_key / jwt / anonymous / public) and, when
+// auth resolved a principal, `sub`. It is the audit trail of the RPCs that reach
+// it, including those a later interceptor rejects. Use-case-level logging is a
+// usecasex decorator.
 func NewLoggingInterceptor(logger *slog.Logger) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(c context.Context, spec connect.Spec, stream connect.ServerStream) error {

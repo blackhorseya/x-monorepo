@@ -114,16 +114,22 @@ func (s *Server) PermissionRoles() map[string]string { return maps.Clone(s.permi
 
 // New mounts every route, the probes (/api/healthz liveness, /api/readyz
 // readiness over checks, see health.go), /api/metrics (Prometheus exposition
-// of the OTel MeterProvider) and, when cfg.Docs is set, /api/docs. Every RPC gets an
-// OpenTelemetry span (otelconnect, outermost) and a request logger carrying
-// its trace_id and request_id, and every response carries X-Request-Id, and
-// X-Trace-Id when there is a trace (not when otel.endpoint is empty; see meta.go); the rate limit (limits.go, when cfg.RateLimit.RPS
-// is set) drops a flood; auth (auth.go, when auth.Mode is not off) resolves
-// the caller to a contextx.Principal; authorization (authz_interceptor.go, mounted with auth) enforces what each
-// method's proto declares, and New itself refuses a mounted procedure without a valid declaration (authz.go); the timeout (limits.go, cfg.Timeout)
-// bounds the rest (and a call that outlived it is refused before the handler, refuseExpired); opts (TrustRemoteTrace / DistrustRemoteTrace) decide whether
-// an incoming traceparent is continued, and none means it is not; plain HTTP routes (docs, openapi) get spans from otelgin,
-// which skips RPC prefixes, the probes and /api/metrics so nothing is traced twice.
+// of the OTel MeterProvider) and, when cfg.Docs is set, /api/docs.
+//
+// The calls that reach the interceptor chain (not every request does, see
+// docs/error-codes.md) pass these in order, and one that rejects a call ends it:
+// tracing (otelconnect), response ids (meta.go), the access line
+// (interceptor.go), rate limit (limits.go), authentication (auth.go),
+// authorization (authz_interceptor.go), timeout (limits.go), validation
+// (validate.go) and the expired-deadline check (refuseExpired). Rate limit,
+// authentication with authorization, and timeout are mounted only when
+// configured.
+//
+// New refuses a mounted procedure without a valid authorization declaration
+// (authz.go). With tracing on, opts (TrustRemoteTrace / DistrustRemoteTrace)
+// decide whether an incoming traceparent is continued (none means it is not),
+// and plain HTTP routes get spans from otelgin, which skips RPC prefixes, the
+// probes and /api/metrics so nothing is traced twice.
 func New(cfg config.HTTP, auth config.Auth, logger *slog.Logger, routes []Route, docs []Doc, checks Readiness, tel *otel.Providers, resolver CredentialResolver, oidcAuth OIDCAuth, opts ...Option) (*Server, error) {
 	gin.SetMode(gin.ReleaseMode)
 	engine := gin.New()
@@ -166,13 +172,13 @@ func New(cfg config.HTTP, auth config.Auth, logger *slog.Logger, routes []Route,
 	if err != nil {
 		return nil, err
 	}
-	// Outermost first: everything that rejects is inside logging so a
-	// rejected request is still traced, logged (its code) and carries
-	// X-Request-Id. Rate limit before auth so a flood is dropped before each
-	// request pays for a credential check; timeout after auth so the
-	// deadline covers validation and the use case, not credential parsing;
-	// auth and authorization before validation so an anonymous caller, or one
-	// the method does not admit, learns nothing about the request rules.
+	// Outermost first: rate limit, auth, authorization, validation and
+	// refuseExpired sit inside logging, so a call one of them rejects still gets
+	// the access line (its code) and X-Request-Id. Rate limit before auth so a
+	// flood is dropped before each request pays for a credential check; timeout
+	// after auth so the deadline covers validation and the use case, not
+	// credential parsing; auth and authorization before validation so a caller
+	// they refuse learns nothing about the request rules.
 	interceptors := []connect.ServerInterceptor{tracing, dropHeadersOnError(tel.Propagator.Fields()...), NewMetaInterceptor(), NewLoggingInterceptor(logger)}
 	if limiter != nil {
 		interceptors = append(interceptors, limiter)
