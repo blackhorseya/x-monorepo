@@ -157,9 +157,10 @@ groups:
             with a longer --older-than. To tell them apart, check the job's last run and the --older-than it passes (Helm:
             prune.olderThan), then `task prune -- --older-than 720h --dry-run`: per table it shows how many rows it would
             delete, why a table is skipped, and in NOTE a summary of the groups with unread rows ("held back by" = past
-            the retention). The `blockers` of a dry run of `AdminService.Prune` list those groups in full
-            (`/api/admin.v1.AdminService/Prune` with `dry_run: true` and `bounded_context: <schema>`, the part of the
-            table name before the dot). For an inbox table, `task poison -- list -n 0` shows the parked ids, whose inbox
+            the retention). The `blockers` of a dry run of `AdminService.Prune` list those groups in full: POST
+            `{"bounded_context":"<schema>","older_than":"2592000s","dry_run":true}` to `/api/admin.v1.AdminService/Prune`
+            (<schema> is the part of the table name before the dot; 2592000s = 720h, use your own retention).
+            For an inbox table, `task poison -- list -n 0` shows the parked ids, whose inbox
             rows are kept and not counted by the dry run.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
@@ -202,8 +203,10 @@ groups:
             rows ("held back by" once past the retention, "behind" before that) and the `blockers` of a dry run of
             `AdminService.Prune` list them all. Then check whether a worker is configured to run that group, whether
             its cursor is advancing, and pg_stat_activity for old transactions. For a group that will not run again,
-            `--forget-group <name>` deletes its cursor so it no longer holds rows back (or `AdminService.Prune` with
-            `forget_groups: [<name>]`, `dry_run: true` first). Forgetting a live group makes it restart from
+            `--forget-group <name>` deletes its cursor so it no longer holds rows back (or POST
+            `{"bounded_context":"<schema>","older_than":"2592000s","dry_run":true,"forget_groups":["<name>"]}` to
+            `/api/admin.v1.AdminService/Prune`, <schema> being the part of the table name before the dot; a dry run
+            first, then `"dry_run":false`). Forgetting a live group makes it restart from
             worker.start_from.
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"

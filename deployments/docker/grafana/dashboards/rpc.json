@@ -590,7 +590,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "eventbus_consumer_lag: messages past the group's cursor that the subscriber could read now. Postgres: outbox rows below the snapshot xmin; Redis: XINFO lag + pending (only pending while Redis cannot report lag, e.g. after XDEL / XTRIM). In redis mode the forwarder group is the outbox \u2192 stream hop.",
+      "description": "eventbus_consumer_lag: the group's backlog. Postgres: outbox rows past the group's cursor that the subscriber could read now (below the snapshot xmin); Redis: XINFO lag + pending (only pending while Redis cannot report lag, e.g. after XDEL / XTRIM). In redis mode the forwarder group is the outbox \u2192 stream hop.",
       "gridPos": {
         "x": 0,
         "y": 24,
