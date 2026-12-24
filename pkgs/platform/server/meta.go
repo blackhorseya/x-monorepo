@@ -14,7 +14,8 @@ import (
 // and gRPC-Web all carry them, generated clients stay flat, and the error path
 // (x-error-code) already works this way.
 const (
-	// RequestIDHeader is echoed back when the client sends it, generated otherwise.
+	// RequestIDHeader is echoed back by NewMetaInterceptor when the client sends
+	// it, generated otherwise.
 	RequestIDHeader = "X-Request-Id"
 	// TraceIDHeader is the OpenTelemetry trace id — paste it into Tempo / Loki.
 	TraceIDHeader = "X-Trace-Id"
@@ -31,9 +32,10 @@ func RequestID(c context.Context) string {
 }
 
 // NewMetaInterceptor assigns a request id (client-provided or a fresh UUID v7), keeps
-// it in the context for logging, and sets X-Request-Id on every response and
-// X-Trace-Id on every response that has a trace (none when otel.endpoint is
-// empty) — success or error. Place it after otelconnect so the span exists.
+// it in the context for logging, and sets X-Request-Id on the responses of the
+// calls it handles, and X-Trace-Id on those that have a trace (none when
+// otel.endpoint is empty) — success or error. Place it after otelconnect so the
+// span exists.
 //
 // It is also where an error's metadata (WithMeta: x-error-code, Retry-After) becomes
 // response metadata, and where a plain error becomes Internal: a v2 transport sends only

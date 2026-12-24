@@ -26,7 +26,7 @@ var _ adminv1connect.AdminServiceHandler = (*PoisonService)(nil)
 
 // PoisonService serves AdminService. schemas are the BCs whose poison tables
 // exist (apps/rpc lists them); a nil db (no database configured) answers
-// every call with FailedPrecondition.
+// every call that reaches it with FailedPrecondition.
 type PoisonService struct {
 	db      *gorm.DB
 	schemas []string

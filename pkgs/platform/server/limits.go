@@ -27,8 +27,8 @@ const (
 	RetryAfterHeader = "Retry-After"
 )
 
-// NewTimeoutInterceptor bounds every RPC to timeout: the use case runs with
-// a context that expires, so a slow query is cancelled rather than holding
+// NewTimeoutInterceptor bounds the RPCs that reach it to timeout: the use case
+// runs with a context that expires, so a slow query is cancelled rather than holding
 // the server (and a shutdown drain) hostage. A use case that failed because
 // the deadline passed answers DEADLINE_EXCEEDED + x-error-code
 // request.timeout whatever error it surfaced with (a pgx error wrapping

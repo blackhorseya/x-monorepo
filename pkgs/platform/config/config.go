@@ -93,8 +93,9 @@ const DefaultAdminRole = "admin"
 // not here.
 type Auth struct {
 	// Mode: "off" (no interceptor, every call is anonymous), "optional"
-	// (a credential is verified when present, a call without one is
-	// anonymous), "required" (no valid credential → Unauthenticated).
+	// (the interceptor verifies a credential when present, a call without
+	// one is anonymous), "required" (it also answers Unauthenticated to a
+	// call without one). It skips methods declared public in their proto.
 	Mode string `mapstructure:"mode"`
 	// APIKeys are static keys as "name=key[:role|role…][,name=key…]" (one
 	// string so an env var can carry it). A matching X-API-Key header makes

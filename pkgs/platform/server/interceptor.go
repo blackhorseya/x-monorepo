@@ -14,8 +14,8 @@ import (
 // Auth values of the `auth` field on the rpc access line: how the caller was
 // established. MethodAPIKey / MethodJWT (auth.go) are the authenticated ones.
 const (
-	// AuthAnonymous: no credential (auth.mode off or optional), or the
-	// credential was rejected (the line's code says so).
+	// AuthAnonymous: auth established no caller (no credential, a rejected
+	// one, or auth never ran).
 	AuthAnonymous = "anonymous"
 	// AuthPublic: the method is declared public, nothing was checked.
 	AuthPublic = "public"
@@ -42,8 +42,8 @@ func recordAuth(c context.Context, method, sub string) {
 // NewLoggingInterceptor injects a per-request logger and logs transport-level
 // facts (procedure, protocol, code, request_id, trace_id when a span is active)
 // plus who called: `auth` (api_key / jwt / anonymous / public) and, when a
-// credential was verified, `sub` — the audit trail of every RPC, including
-// the rejected ones (code unauthenticated, auth anonymous). Use-case-level
+// credential was verified, `sub` — the audit trail of the RPCs that reach it,
+// including those a later interceptor rejects. Use-case-level
 // logging is a usecasex decorator.
 func NewLoggingInterceptor(logger *slog.Logger) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {

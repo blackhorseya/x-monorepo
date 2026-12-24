@@ -101,8 +101,8 @@ const (
 )
 
 // NewAuthInterceptor builds the interceptor for cfg. With auth.mode off it
-// returns nil (nothing to install). Otherwise every RPC is resolved to a
-// principal: X-API-Key against auth.api_keys and then the resolver (nil when
+// returns nil (nothing to install). Otherwise every RPC that reaches it is
+// resolved to a principal: X-API-Key against auth.api_keys and then the resolver (nil when
 // no BC manages keys; the static keys stay the break-glass path that needs no
 // database), else Authorization: Bearer against auth.jwt; a credential that is present but does not verify is
 // always an error (even in optional mode — a bad token is never "anonymous"),
