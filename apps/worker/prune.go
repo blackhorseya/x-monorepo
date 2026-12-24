@@ -39,7 +39,7 @@ func newPruneCmd(load func() (*config.AppConfig, error)) *cobra.Command {
                        under its original id; the inbox row is what keeps a BC that
                        already consumed it from doing so again).
 
-A row stays while it is past the cursor of ONE group: the NOTE column lists the
+A row stays while it is past the cursor of ONE group: the NOTE column summarizes the
 groups with rows past their cursor and the age of the oldest one — "held back by"
 when that age is past --older-than (it really keeps rows from going), "behind" when
 younger (a live group between two polls is normal there). A group that will never

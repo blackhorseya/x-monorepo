@@ -25,8 +25,8 @@ task compose-up            # 本機 Postgres :5432 + Redis :6379 + grafana/otel-
 task migrate -- up         # 跑每個 BC 的 migrations；service 啟動不會自己跑
 task merge-ready -- <pr>   # merge 前必跑：PR 最新綠燈是不是對「現在的 main + 這個 head」跑的（列 main / merge / base / head SHA 與 check 數）；stale（main 已前進）exit 2，不可合；先 rebase 或更新 branch 取得新 head 與 merge ref，等 CI 跑完再重跑 merge-ready；不要用 `gh run rerun`（沿用舊 merge commit，等於重跑同一棵 stale tree）；head 一變就要重審
 task release-snapshot      # goreleaser dry run → bin/dist（真的 release 由 main 上的 CI 綠燈自動觸發，不手動打 tag；沒改到會進 artifact 的檔案就被 gate 跳過，task release-gate 先看：列 releasable 檔 + 預測版號；每個 image（rpc／worker／migrate）與 checksums.txt 都由 cosign keyless 簽名、archive 另有 GitHub artifact attestation，發布後 verify job 跑 scripts/release-verify.sh 全驗一遍；snapshot 以 --skip=sign 跳過；CI 的 release-snapshot 另跑 scripts/rekor-v2-canary.sh——cosign 預設 signing config 出現非 v1 的 Rekor 就紅（#204 的 409 處理只適用 v1，見 #215），.github/workflows/rekor-canary.yml 每週再跑一次，紅了不要 rerun release）
-task poison -- list        # 看各 BC 的 poison 表；requeue <bc> <offset>…|all 送回原 topic、drop 刪掉（worker poison 子命令）
-task prune -- --older-than 720h --dry-run   # 刪每個 group 都 ack 過的 outbox 列 + 消費過的 inbox 列（worker prune；先 dry-run；NOTE 列出每個落後的 group 與最老未讀年齡：held back by = 過了 retention、behind = 還沒，--forget-group 刪掉不會再跑的）
+task poison -- list        # 看有登記 schema 的 BC 的 poison 表；requeue <bc> <offset>…|all 送回原 topic、drop 刪掉（worker poison 子命令）
+task prune -- --older-than 720h --dry-run   # 清舊的 outbox / inbox 列（worker prune；先 dry-run；NOTE 摘要落後的 group 與最老未讀年齡：held back by = 過了 retention、behind = 還沒，移除不會再跑的 group 先看 docs/operations.md）
 # 所有讀設定檔的 task（run／worker／poison／prune／migrate）都在命令裡（Taskfile 的 `CONFIG_ENV`）`export APP_CONFIG=<CONFIG>; export APP_CONFIG_OVERLAY=<CONFIG_OVERLAY>`，環境裡已有的 `APP_CONFIG`／`APP_CONFIG_OVERLAY` 都不會蓋過；Task 的 `env:` 蓋不過 OS 環境（#358），不要再用 `env:` 設它們。`scripts/task-config-test.sh`（CI 的 build job）從真 `task` 入口驗證這一點，路徑含空白也要成立
 task helm-check            # deployments/helm/x-monorepo：每個 ci/*.yaml profile 跑 helm lint + kubeconform + check.py（derived 數字：grace period、migrate hook 的 annotation、overlay 掛在每個 workload 並由 `APP_CONFIG_OVERLAY` 指到、prune args、ServiceMonitor / NetworkPolicy 的選擇器）
 task helm-kind             # 真裝，本機全套：同一個 cluster 上跑 `helm-kind-core`（CI 的 `helm-kind` job 跑的就是它）；helm-kind-up 只跑一次；helm-kind-down 刪 cluster
@@ -94,9 +94,9 @@ pkgs/<bc>        一個 bounded context = 完整六角形（目前沒有 BC；`t
 apps/rpc         composition root：main + wire.go，無業務、無 mapping；沒有任何下游呼叫，不需要 upstream 就能啟動；`rpc` 只有 `--version`／`-v` 一個參數
 apps/worker      事件 consumer：每個 BC 的 Subscriptions 掛同一個 Watermill router，各 BC 自己的 consumer group / poison；
                  worker.broker=redis 時自己當 forwarder 把 outbox 表轉進 Redis Streams 再讀（outbox 仍是寫入路徑）；
-                 `worker poison list|show|requeue|drop` 操作各 BC 的 poison 表（requeue = 重新 insert 回原 topic 的 outbox 表）；
+                 `worker poison list|show|requeue|drop` 操作有登記 schema 的 BC 的 poison 表（requeue = 重新 insert 回原 topic 的 outbox 表）；
                  `worker prune --older-than <d>` 是 outbox / inbox 的 retention（poison 表不清）；
-                 有 DB 時 `eventbus.Lag` 另報每張 outbox 表 / inbox 的大小與最老一列年齡（`eventbus_outbox_*` / `eventbus_inbox_*`），alert 用它抓 prune 沒跑與 stale group
+                 有 DB 時 `eventbus.Lag` 另報每張 outbox 表 / inbox 的大小與最老一列年齡（`eventbus_outbox_*` / `eventbus_inbox_*`），alert 看最老列與被 cursor 扣住列的年齡
 apps/migrate     收集各 BC 的 Migration()，唯一能 import infra 的 app
 deployments/helm Helm chart：rpc / worker Deployment、migrate pre-install/pre-upgrade hook Job、prune CronJob、
                  選配 rpc ServiceMonitor 與 ingress-only NetworkPolicy（`ingressFrom` 空 = 任何來源）；terminationGracePeriodSeconds

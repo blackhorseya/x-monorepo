@@ -131,7 +131,7 @@ func NewRouter(l *slog.Logger, tel *otel.Providers) (*message.Router, error) {
 
 // ConsumerOptions configure the error contract of one BC's handlers (Register).
 type ConsumerOptions struct {
-	// Poison receives messages a handler failed on after every retry
+	// Poison receives messages a handler failed on after retries
 	// (middleware.PoisonQueue). Required.
 	Poison message.Publisher
 	// PoisonTopic names the poison topic (PoisonTopic(bc)). Required.

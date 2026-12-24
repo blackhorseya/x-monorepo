@@ -15,14 +15,14 @@
   `auth.oidc` 開著時另有 `auth_jwks_fetch_total{issuer, result}`（`ok` / `error`）與 `auth_jwks_age_seconds{issuer}`（距上次成功抓 JWKS 的秒數，沒成功過就從啟動算起），alert `x-monorepo-auth-jwks-stale` 在超過 2 小時時觸發；issuer 來自設定，沒有高基數
 - **worker 的 backlog**（`platform/eventbus`，`apps/worker` 註冊）：`eventbus.consumer.duration{topic, result}` 每次 handler
   attempt 一個 sample（retry 也算，被 park 的訊息就是它最後一次 `failed`）；`eventbus.Lag` 掛 observable gauge，每次 collect
-  才去查：`eventbus_consumer_lag{topic, consumer_group, broker}` = 該 group 還沒 ack 的訊息數——Postgres 用和 watermill-sql
+  才去查：`eventbus_consumer_lag{topic, consumer_group, broker}` = 該 group 的 backlog——Postgres 用和 watermill-sql
   subscriber 一樣的謂詞（cursor 之後、且 `transaction_id < snapshot xmin`，所以只算「現在真的讀得到」的），Redis 是 XINFO 的
-  `lag + pending`；`eventbus_consumer_oldest_age_seconds` 是最老那筆等了多久（在 SQL / 用 Redis server 的時鐘算，不吃本機時區與時鐘偏移）；
-  `eventbus_poison_messages{topic}` 是 `<bc>.poison` 表的 row 數（沒人消費，所以也是累計）。redis 模式多一組
+  `lag + pending`（XDEL／XTRIM 之後 Redis 報不出 lag 時只計 pending，0 不能證明已追上）；`eventbus_consumer_oldest_age_seconds` 是最老那筆等了多久（在 SQL / 用 Redis server 的時鐘算，不吃本機時區與時鐘偏移）；
+  `eventbus_poison_messages{topic}` 是停在 `<bc>.poison`（表 `<bc>.events_poison`）的 row 數（沒人消費）。redis 模式多一組
   `consumer_group="forwarder"` 的 Postgres cursor（outbox → stream 那一跳）。有 DB 時同一個 callback 再報 retention 狀態：
   `eventbus_outbox_rows{table}` / `eventbus_outbox_oldest_age_seconds{table}` 是每張 outbox 表的大小與最老一列的年齡，
-  `eventbus_outbox_held{table}` / `eventbus_outbox_oldest_held_age_seconds{table}` 是 offsets 表裡**任一** group 還沒 ack 的列
-  （prune 不管多老都留著；held 的年齡一直長但 consumer lag 很低 = 有個沒人跑的 stale group），`eventbus_inbox_rows{schema}` /
+  `eventbus_outbox_held{table}` / `eventbus_outbox_oldest_held_age_seconds{table}` 是 offsets 表裡**任一** group 的 cursor 還沒越過的列
+  （prune 不管多老都留著；held 的年齡一直長而 consumer lag 很低時，可能原因包括沒人跑的 group、長時間未結束的寫入交易（lag 不算它後面的列，held 會算），要看 `AdminService.Prune` dry run 的 `blockers`、各 group 的 cursor 有沒有前進、`pg_stat_activity` 才分得出來），`eventbus_inbox_rows{schema}` /
   `eventbus_inbox_oldest_age_seconds{schema}` 是 `<bc>.inbox`。這些是 `count(*)` 全表掃，表很大時把 OTLP 的 collect 間隔拉長。
   每個 replica 都回報同一組數字：**用 `max`，不要 `sum`**。
   worker 沒有 HTTP server，這些只走 OTLP（60s 一次）

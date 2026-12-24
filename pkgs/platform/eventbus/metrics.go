@@ -95,15 +95,15 @@ type LagOptions struct {
 // Lag registers the backlog gauges, observed on every collection (the OTLP
 // periodic reader, or a Prometheus scrape):
 //
-//	eventbus.consumer.lag{topic, consumer_group, broker}         messages the group has not acked yet
-//	eventbus.consumer.oldest_age{topic, consumer_group, broker}  seconds since the oldest of them was written
-//	eventbus.poison.messages{topic}                               rows parked on a poison topic (never consumed, so also a running total)
+//	eventbus.consumer.lag{topic, consumer_group, broker}         the group's backlog (Postgres and Redis measure it as below)
+//	eventbus.consumer.oldest_age{topic, consumer_group, broker}  seconds since the oldest message in it was written
+//	eventbus.poison.messages{topic}                               rows parked on a poison topic (never consumed)
 //
 // and the retention state of the tables `worker prune` manages:
 //
 //	eventbus.outbox.rows{table}             rows in the outbox table
 //	eventbus.outbox.oldest_age{table}       seconds since the oldest row was written; 0 when empty
-//	eventbus.outbox.held{table}             rows some consumer group with a cursor has not acked (prune keeps them, whatever their age)
+//	eventbus.outbox.held{table}             rows some consumer group's cursor has not passed (prune keeps them, whatever their age)
 //	eventbus.outbox.oldest_held_age{table}  seconds since the oldest held row was written; 0 when none
 //	eventbus.inbox.rows{schema}             rows in <schema>.inbox
 //	eventbus.inbox.oldest_age{schema}       seconds since the oldest inbox row was consumed; 0 when empty
@@ -112,11 +112,10 @@ type LagOptions struct {
 // eventbus_outbox_rows, eventbus_outbox_oldest_age_seconds, eventbus_outbox_held, eventbus_outbox_oldest_held_age_seconds,
 // eventbus_inbox_rows, eventbus_inbox_oldest_age_seconds.
 //
-// oldest_age past the retention prune runs with means prune is not running or
-// cannot delete; oldest_held_age growing for days while every configured
-// group's consumer.oldest_age stays low means a group nobody runs any more
-// still has a cursor (`worker prune --dry-run` lists every group behind with
-// its oldest unread age, whatever the retention; --forget-group).
+// An oldest_age past the retention prune runs with, and a growing
+// oldest_held_age, each have several possible causes that the number alone does
+// not tell apart; the alert table in docs/operations.md lists some, with what to
+// check.
 // held counts against every group in the offsets table, not only the ones
 // this process consumes with; a table without any cursor has 0 held.
 //
@@ -127,7 +126,9 @@ type LagOptions struct {
 // A group that has never subscribed is measured from the start of the table.
 // Redis lag is XINFO GROUPS lag (not yet delivered) + pending (delivered, not
 // acked); age is the older of the first undelivered entry and the oldest
-// pending one, both from the entry id's timestamp.
+// pending one, both from the entry id's timestamp. While Redis cannot report
+// lag (after XDEL / XTRIM) only pending is counted, so 0 does not show that the
+// group is caught up.
 //
 // Every replica reports the same numbers: aggregate with max, not sum. The
 // callback runs one query per cursor with a 5s budget; unregister the result
@@ -136,13 +137,13 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 	meter := mp.Meter(scopeName)
 	lag, err := meter.Int64ObservableGauge("eventbus.consumer.lag",
 		metric.WithUnit("{message}"),
-		metric.WithDescription("Messages the consumer group has not acknowledged yet."))
+		metric.WithDescription("Messages in the consumer group's backlog."))
 	if err != nil {
 		return nil, err
 	}
 	age, err := meter.Float64ObservableGauge("eventbus.consumer.oldest_age",
 		metric.WithUnit("s"),
-		metric.WithDescription("Seconds since the oldest unacknowledged message was written; 0 when there is none."))
+		metric.WithDescription("Seconds since the oldest message in the consumer group's backlog was written; 0 when there is none."))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func Lag(mp metric.MeterProvider, opts LagOptions) (metric.Registration, error) 
 	}
 	outboxHeld, err := meter.Int64ObservableGauge("eventbus.outbox.held",
 		metric.WithUnit("{row}"),
-		metric.WithDescription("Outbox rows a consumer group with a cursor has not acknowledged; prune keeps them whatever their age."))
+		metric.WithDescription("Outbox rows some consumer group's cursor has not passed; prune keeps them whatever their age."))
 	if err != nil {
 		return nil, err
 	}

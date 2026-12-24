@@ -206,31 +206,30 @@ x-brain pitfall `best-effort-publish-loses-one-shot-events`：「存完再 best-
 - Topic → table：`<bc>.v1.<Event>` → `<bc>.events_v1_<event>`（+ `_offsets`），第一段就是 BC，**DDL 由該 BC 的 migration 出**，
   service 不在啟動時建表；`InitializeSchema` 關閉。新 topic = 新 migration。
 - 語意：at-least-once。handler 回 `eventbus.ErrDrop`（壞 payload、domain 說不行）= ack 不重試也不進 poison；
-  其他 error → Retry（3 次、指數退避）→ `<bc>.poison` 表（`events_poison`）。
+  其他 error → Retry（3 次、指數退避）→ `<bc>.events_poison` 表（topic `<bc>.poison`）。
 - 冪等有兩層：**inbox**（`<bc>.inbox` 表，`usecasex.Idempotent` 在 `decorateTx` 的 transaction 之內把 message id 記進去，重送（broker at-least-once、
   `poison requeue`、ack 遺失）在載入任何 aggregate 之前就以 `message.duplicate` drop；失敗的 attempt 連記錄一起 rollback，retry 會重記）
   加上 domain 狀態機（重送的事件碰到已經轉移過的 aggregate，由 domain 擋下）。
   沒 DB（in-memory）時沒有 inbox：GoChannel 本來就 at most once。
 - **Retention**：outbox 表與 inbox 表都只會長，`task prune -- --older-than 720h [--dry-run] [--unconsumed] [<bc>]`（`worker prune`）刪掉
-  (1) 比 `--older-than` 老、且**每個**有 cursor 的 consumer group 都 ack 過的 outbox 列（判斷式就是 lag gauge / subscriber「還沒讀」的反面；
-  redis 模式下 cursor 是 forwarder 的）——沒有任何 group 有 cursor 的表（只發不收的 topic、worker 從沒跑過）預設跳過，`--unconsumed` 才清；
-  (2) 比 `--older-than` 老的 inbox 列，但任何 BC 的 poison 表還停著的 message id 留著（requeue 用原 id 重發，inbox 列是擋重做的憑據）。
-  一列只要還有**一個**有 cursor 的 group 沒讀就留著，NOTE 欄列出每個還有未讀列的 group、幾列、最老一列多老——到 retention 的是 `held back by`（真的擋住 prune），還沒到的是 `behind`（live group 兩次 poll 之間也會短暫出現；stale group 不用等到 retention 就看得到，和 held gauge / alert 同步）；不會再跑的 group（對這個 DB 跑過的 E2E 留下的 `test-*`、
-  改過名的 `worker.consumer_group`、broker 改 redis 前的 BC group）用 `--forget-group <name>` 先刪掉它的 cursor（真回來就當新 group，照 `worker.start_from`）。
+  (1) 比 `--older-than` 老、且位置在**每個**剩下的 consumer group cursor 之前或等於它的 outbox 列——沒有任何 group 有 cursor 的表（只發不收的 topic、worker 從沒跑過）預設跳過，`--unconsumed` 才清；
+  (2) 比 `--older-than` 老的 inbox 列，但有登記的 schema 的 poison 表還停著的 message id 留著（requeue 用原 id 重發，inbox 列是擋重做的憑據）。
+  一列只要還在任**一個** group 的 cursor 之後就留著，NOTE 欄摘要還有未讀列的 group、幾列、最老一列多老——到 retention 的是 `held back by`（真的擋住 prune），還沒到的是 `behind`（live group 兩次 poll 之間也會短暫出現）；不會再跑的 group（對這個 DB 跑過的 E2E 留下的 `test-*`、
+  改過名的 `worker.consumer_group`、broker 改 redis 前的 BC group）的移除是一次完整 prune，步驟見 [`docs/operations.md`](docs/operations.md)「移除不會再跑的 consumer group」。
   poison 表不在此列（`poison drop` 才是）；redis stream 的修剪是 Redis 端的 XTRIM 政策。先 `--dry-run` 看數字再跑。
   同一件事也有 RPC：`AdminService.Prune`（`older_than` / `dry_run` / `unconsumed` / `forget_groups` / `batch_size`，回每張表的列數、skipped 原因、
-  擋住的 group `blockers`）——alert 響了之後不用進 pod：dry run 看 `blockers`、填 `forget_groups`、再跑。它跑在 `http.timeout` 底下，
+  落後的 group `blockers`）。它跑在 `http.timeout` 底下，
   所以是 dry-run / forget-group / 例行小量的入口；第一次清大 backlog 用 CLI / CronJob（逾時只是回應掉了，已刪的 batch 都已 commit，重跑無害）。
 - Poison / prune 操作面有兩個入口，底層同一組 `eventbus.ListPoison / Requeue / Drop / PruneSchema`：
   **RPC** `admin.v1.AdminService`（`protos/admin/v1`，platform 的 contract，不屬於任何 BC；`pkgs/platform/admin` 是 handler，
   `apps/rpc` 掛上並給它 BC schema 清單）— `ListPoison / GetPoison / RequeuePoison / DropPoison / Prune`，auth 開著時要 `platform.admin` 權限，即 `auth.admin_role`
   （API key 用 `name=key:admin`，JWT 用 `roles` claim），不然 `PERMISSION_DENIED` + `x-error-code: auth.permission_denied`；
   `auth.mode: off` 時全開（跟其他 RPC 一樣——`off` 只給本機開發，任何外面連得到的環境都要 `required` + `admin_role`）。
-  **CLI** `task poison -- list [-n 50] [<bc>]` 列出各 BC 停在 poison 表的訊息（offset、uuid、原 topic、最後一次 error），
+  **CLI** `task poison -- list [-n 50] [<bc>]` 列出有登記 schema 的 BC 停在 poison 表的訊息（offset、uuid、原 topic、最後一次 error），
   `show <bc> <offset>` 看完整 metadata 與 payload（proto bytes，印 base64；用 `buf convert` 解），`requeue <bc> <offset>…|all`
-  把訊息**重新 insert 回原 topic 的 outbox 表**（同一個 message id、拿掉 poison metadata；每個 consumer group、含 redis 模式的 forwarder
-  都會再收到）並同一個 transaction 刪掉 poison row，`drop <bc> <offset>…|all` 直接刪。同一個 binary（cobra：沒有子命令 = 跑 consumer）：
-  `worker poison …`，image 也是 `docker run …/worker poison list`，`--help` 有完整說明。`eventbus_poison_messages` 不為 0 就來這裡；修好 handler 再 requeue，再失敗會再進 poison。
+  把訊息**重新 insert 回原 topic 的 outbox 表**（同一個 message id、拿掉 poison metadata；topic 是共用的，它後面的每個 consumer group
+  都可能再收到，不只失敗的那個）並同一個 transaction 刪掉 poison row，`drop <bc> <offset>…|all` 直接刪。同一個 binary（cobra：沒有子命令 = 跑 consumer）：
+  `worker poison …`，image 也是 `docker run …/worker poison list`，`--help` 有完整說明。`eventbus_poison_messages` 不為 0 就來這裡；修好 handler 再 requeue。
 - Trace：publish 時把 `traceparent` 寫進 metadata，router 的 tracing middleware 還原成 CONSUMER span，Tempo 看得到 rpc → publish → handler 一條線。
 - **Graceful shutdown**：SIGTERM 後 router 停止取新訊息，但**正在跑的 handler 跑完、ack 寫進去**才結束（`eventbus.Draining` 包住每個 BC 的 subscriber
   與 redis 模式的 forwarder；上限 `eventbus.DefaultDrainTimeout` 8s，超過就 cancel 掉 handler 的 context 並放棄、訊息留給下一次）。
