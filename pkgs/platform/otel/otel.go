@@ -15,7 +15,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -50,7 +53,7 @@ var ProviderSet = wire.NewSet(
 
 // Providers is what instrumentation (otelconnect, otelgin, gorm, usecasex, …) consumes.
 type Providers struct {
-	// ServiceName is the resolved service.name (config or executable name).
+	// ServiceName is the resolved service.name (see resolveServiceName).
 	ServiceName string
 	Tracer      trace.TracerProvider
 	Meter       metric.MeterProvider
@@ -70,7 +73,8 @@ const (
 // the exporters down.
 func New(cfg config.OTel, logCfg config.Log) (*Providers, func(), error) {
 	c := context.Background()
-	res, err := newResource(c, cfg)
+	name := serviceName(cfg)
+	res, err := newResource(c, name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +121,7 @@ func New(cfg config.OTel, logCfg config.Log) (*Providers, func(), error) {
 	var logger *slog.Logger
 	if lp != nil {
 		logger = newLogger(logCfg, lp)
-		logger.Info("otel exporting", "endpoint", cfg.Endpoint, "service", serviceName(cfg))
+		logger.Info("otel exporting", "endpoint", cfg.Endpoint, "service", name)
 	} else {
 		logger = newLogger(logCfg, nil)
 	}
@@ -135,7 +139,7 @@ func New(cfg config.OTel, logCfg config.Log) (*Providers, func(), error) {
 	}
 
 	return &Providers{
-		ServiceName:    serviceName(cfg),
+		ServiceName:    name,
 		Tracer:         tracer,
 		Meter:          mp,
 		Propagator:     propagator,
@@ -181,7 +185,7 @@ func newOTLPExporters(c context.Context, cfg config.OTel) (*exporters, error) {
 // newResource sets service.name and service.instance.id explicitly: the OTLP →
 // Prometheus path turns only those two into series labels (job / instance);
 // without instance.id every replica writes the same series and counters jump.
-func newResource(c context.Context, cfg config.OTel) (*resource.Resource, error) {
+func newResource(c context.Context, name string) (*resource.Resource, error) {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
 		host = "unknown"
@@ -190,7 +194,7 @@ func newResource(c context.Context, cfg config.OTel) (*resource.Resource, error)
 	res, err := resource.New(c,
 		resource.WithTelemetrySDK(),
 		resource.WithAttributes(
-			attribute.String("service.name", serviceName(cfg)),
+			attribute.String("service.name", name),
 			attribute.String("service.version", buildinfo.Version),
 			attribute.String("service.instance.id", host+":"+strconv.Itoa(os.Getpid())),
 		),
@@ -203,9 +207,36 @@ func newResource(c context.Context, cfg config.OTel) (*resource.Resource, error)
 }
 
 func serviceName(cfg config.OTel) string {
-	if cfg.ServiceName != "" {
-		return cfg.ServiceName
+	var mainPath string
+	info, ok := debug.ReadBuildInfo()
+	if ok {
+		mainPath = info.Path
 	}
 
-	return filepath.Base(os.Args[0])
+	return resolveServiceName(cfg.ServiceName, mainPath, ok, os.Args[0])
+}
+
+// majorVersion matches a module major version path element (v2 and above), by the rule `go build`
+// uses to skip it when naming a binary.
+var majorVersion = regexp.MustCompile(`^v([2-9]|[1-9][0-9]+)$`)
+
+// resolveServiceName picks service.name: the configured one, else the last element of the main
+// package path, else the executable name. The path comes first because the images run every app as
+// /app. A trailing major version is skipped (.../worker/v2 is "worker").
+func resolveServiceName(configured, mainPath string, ok bool, argv0 string) string {
+	if configured != "" {
+		return configured
+	}
+	// "command-line-arguments" is the path of a build from a file list (go run main.go).
+	if ok && mainPath != "" && mainPath != "command-line-arguments" {
+		name := path.Base(mainPath)
+		if majorVersion.MatchString(name) {
+			name = path.Base(path.Dir(mainPath)) // "." when the version is the whole path
+		}
+		if name != "." {
+			return name
+		}
+	}
+
+	return filepath.Base(argv0)
 }

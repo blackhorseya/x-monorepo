@@ -90,7 +90,7 @@ otel:
   # /api/metrics and Grafana show the same series.
   endpoint: 127.0.0.1:4317
   insecure: true
-  service_name: ""   # empty = executable name (rpc)
+  service_name: ""   # empty = last element of the main package path (rpc), else executable name
 
 worker:
   # apps/worker: consumer group of this process (offset cursor per topic).

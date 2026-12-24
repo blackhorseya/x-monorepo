@@ -110,6 +110,17 @@ WAL 會判 disk full、對每個 push 回 503 整批丟掉（`loki_ingester_wal_
 ## Deploy（Helm）
 
 
+### Upgrade notes — image 裡預設的 service name 由 `app` 改為 `rpc`／`worker`
+
+appVersion 2.0.10 及更早的 image，沒設 `otel.service_name` 時 `service.name`（Prometheus `job`、Loki `service_name`）是 `app`；這之後的版本是 `rpc`／`worker`。`worker prune` CronJob 是同一個 binary，名稱也是 `worker`。已經設了名稱的部署照舊用設定值。
+
+- **要改的地方**：alert、dashboard、查詢裡用到 `job="app"` 或 Loki `service_name="app"` 的，改成 `rpc` 或 `worker`。`rpc` 的 plain HTTP route 指標（`http_server_*`）另有 `server_address` label，值也跟著從 `app` 變成 `rpc`。
+- **想保留舊名稱**：
+  - values 設 `config.otel.service_name: app`：寫進共用的 ConfigMap，rpc、worker、prune CronJob 都是 `app`。
+  - `rpc.extraEnv`／`worker.extraEnv` 設 `APP_OTEL_SERVICE_NAME`：只蓋到各自的 Deployment，**蓋不到 prune CronJob**（它仍是 `worker`）。環境變數優先於設定檔。
+- **退回舊 image**：名稱變回 `app`。
+- **升級前後的資料**：已經寫進去的 `app` series 與 log 不會改名，查詢的時間範圍跨過升級時點時，新舊名稱都要比對（`job=~"app|rpc"`）。停掉的程序最後送出的值，在 Prometheus instant query 仍查得到約 5 分鐘（本 repo compose 用的 `grafana/otel-lgtm` 上，以停掉的 `worker prune` 實測）。滾動升級期間的情形沒有實測。
+
 ### Upgrade notes — chart 0.4.0：secret 改由 config overlay 提供（#627）
 
 不相容變更，所以 minor 往上（0.3.95 → 0.4.0）。
