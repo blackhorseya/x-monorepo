@@ -140,6 +140,7 @@ port 只有 interface；adapter 持有 `usecasex.UseCase[I,O]`，不持有 `*use
   consumer path 永遠是 anonymous。`rpc` access line 的 `auth` / `sub` 與 span 的 `enduser.id` 由 auth interceptor 透過 logging interceptor 留在 context 的 slot 回報（`recordAuth`），不要把 principal 塞進 metrics label——它記的 `auth_decisions_total{result, method}` 只有 ok / public / anonymous / missing / invalid × api_key / jwt / none（Grafana 的 Auth row 與 `rpc-auth` alert 讀它；OIDC 的 `method` 仍是 `jwt`，未綁定但 `AllowsUnbound` 放行的 procedure 記 `ok`，未綁定被擋記 `invalid`，不加新值）。誰可以呼叫哪個方法寫在 proto 的 `(common.v1.authz)`（公開，或「種類＋權限」條件），`auth.mode` 不是 `off` 時由 authorization interceptor 執行，handler 不檢查；任一掛上的方法沒有合法宣告，server 起不來（不看 `auth.mode`）。資料層規則（只能讀自己的）寫在 usecase。種類與權限的登記見 [`docs/auth.md`](docs/auth.md) 的「授權宣告」。
   Interceptor chain 由外而內：`tracing, dropHeadersOnError, meta, logging, [rate limit], [auth, authz], [timeout], validate, refuseExpired`——rate limit 在 auth 之外（洪水先擋再驗簽章）、
   timeout 在 auth 之內（deadline 算 validate + usecase）；`http.timeout` 到期的失敗一律 `DEADLINE_EXCEEDED` + `request.timeout`，超過 `http.rate_limit` 是 `RESOURCE_EXHAUSTED` + `request.rate_limited` + `Retry-After`。
+  本項說的 interceptor 行為只涵蓋進到 chain 的請求；協定層先結束的請求見 [`docs/error-codes.md`](docs/error-codes.md)。
   `refuseExpired` 在最內層：context 在進 handler 前已逾時或取消就不執行 use case（v1 的 generated unary wrapper 做這件事，v2 的 generated handler 不做）。
   interceptor 是 connect-go v2 的 `connect.ServerInterceptor`，套用到每一種 RPC 型別，錯誤的 metadata 用 `server.WithMeta` 掛在 error 上（`pkgs/platform/server/errmeta.go`）。
   目前 protos 沒有 streaming RPC；哪天加了，tracing / meta / logging 每個呼叫各一次（一個 span、一行 access line），rate limit 每個呼叫扣一個 token，
@@ -148,7 +149,7 @@ port 只有 interface；adapter 持有 `usecasex.UseCase[I,O]`，不持有 `*use
 - **Graceful shutdown 是有測試保護的行為**：rpc 收到 SIGTERM 先把 `/api/readyz` 翻 503 再服務 `http.shutdown_delay`（預設 0），然後關 listener、
   in-flight request 有 `http.shutdown_timeout`；worker 的 `eventbus.Register` 把 subscriber 包進 `eventbus.Draining`，正在跑的 handler 跑完 + ack 才結束
   （上限 8s）。每次 handler attempt 另有 `worker.handler_timeout`（預設 10s，0 = 不限）：到期的 attempt 照常 retry，用完進 poison。改 `Server.Serve` / `Draining` 請一起跑 `platform/server` 與 `platform/eventbus` 的 shutdown tests。
-- **Response meta 走 header**（`X-Request-Id`、`X-Trace-Id`、`traceparent`），不包進 proto message。
+- **Response meta 走 header**（`X-Request-Id`、`X-Trace-Id`、`traceparent`），不包進 proto message；進到 interceptor chain 的請求才有（[`docs/error-codes.md`](docs/error-codes.md)）。
 - **Persistence**：每個 BC 一個 Postgres schema（版本表 `<bc>.schema_migrations`）；SQL 放
   `pkgs/<bc>/infra/postgres/migrations/NNNN_name.{up,down}.sql` 由 BC embed（go.work 下 embed 不能跨 module）。
   `postgres.url` 空 → `*gorm.DB` 為 nil → 各 BC 的 `Provide*Repository` 改用 in-memory，所以 `task run` 與 E2E test 不需要 DB。

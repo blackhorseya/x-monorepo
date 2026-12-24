@@ -8,13 +8,17 @@
 來源三種：**platform interceptor**（`request.*` / `auth.*`）、**admin**（`admin.*`，`pkgs/platform/admin` 自己設）、**domain error**
 （`kernel.NewError(kind, code, msg)`，`server.ToConnectError` 依 `Kind` 映射：InvalidArgument → `INVALID_ARGUMENT`、NotFound → `NOT_FOUND`、
 FailedPrecondition → `FAILED_PRECONDITION`、Conflict → `ALREADY_EXISTS`、PermissionDenied → `PERMISSION_DENIED`；其他 → `INTERNAL`，**沒有** `x-error-code`，訊息固定 `internal error`）。
-connect 函式庫自己擋下的請求沒有 `x-error-code`，只有 Connect code：body 解不開是 `INVALID_ARGUMENT`，單則訊息超過 4 MiB 讀取上限是 `RESOURCE_EXHAUSTED`（`pkgs/platform/server/decode_test.go`、`readlimit_test.go`）。
+connect 函式庫自己擋下的請求沒有 `x-error-code`，分兩種，差在 interceptor chain 有沒有跑：
+
+- **進了 chain 才失敗**：body 解不開是 `INVALID_ARGUMENT`，單則訊息超過 4 MiB 讀取上限是 `RESOURCE_EXHAUSTED`（`pkgs/platform/server/decode_test.go`、`readlimit_test.go`）。回應帶 `X-Request-Id`（開了 tracing 另有 `X-Trace-Id`），也有 `rpc` access log。
+- **進 chain 之前就被協定層結束**：interceptor 加的東西（`x-error-code`、`X-Request-Id`、`X-Trace-Id`、`rpc` access log、span 等）都不會有。例如呼叫實作前 deadline 就已到期（`Connect-Timeout-Ms: 0`，回 `DEADLINE_EXCEEDED`）。
+
 加新的 domain error 就在該 aggregate 的 `errors.go` 加一行，前綴 = aggregate 名（跨 aggregate 的 BC 層規則用 BC 名）；template 目前沒有 BC，所以表裡只有 platform 與 kernel 的碼；這張表是手寫的，改了記得同步。
 
 | `x-error-code` | Connect code | 誰設 | 什麼時候 |
 |---|---|---|---|
 | `request.validation_failed` | `INVALID_ARGUMENT` | validate interceptor | request 違反 proto 的 `buf.validate` 規則；`Violations` detail 列欄位（rule id 如 `admin.poison_offsets_xor_all` 也在裡面） |
-| `request.timeout` | `DEADLINE_EXCEEDED` | timeout interceptor | 超過 `http.timeout`，不管底下是什麼錯 |
+| `request.timeout` | `DEADLINE_EXCEEDED` | timeout interceptor | 進到這個 interceptor 的呼叫失敗時 deadline 已過（`http.timeout`，client 帶的較短就以它為準），不管底下是什麼錯；`http.timeout` 為 `0` 時不掛這個 interceptor |
 | `request.rate_limited` | `RESOURCE_EXHAUSTED` | rate limit interceptor | 超過 `http.rate_limit`，另帶 `Retry-After` |
 | `auth.unauthenticated` | `UNAUTHENTICATED` | auth interceptor、authorization interceptor | 沒帶 credential：`auth.mode=required`（auth interceptor）；或 `auth.mode=optional` 以 anonymous 呼叫非公開方法（authorization interceptor） |
 | `auth.invalid_credential` | `UNAUTHENTICATED` | auth interceptor | 帶了 credential 而驗不過，或 resolver 查詢失敗、逾時。帶了 `X-API-Key` 時不看 Bearer：key 對不上（含 resolver 回 not found）就是這個碼，不會 fallback。`auth.jwt` 的 Bearer 驗證失敗（簽章、`exp` 不對，缺 `sub`；設了 `auth.jwt.issuer`／`audience` 時含 `iss`／`aud`）也是，訊息帶驗證失敗的原因。接了 `server.CredentialResolver`、或 `auth.oidc` 開著的衍生專案（template 的 rpc 兩者都沒接，`auth.oidc.enabled` 會被拒絕啟動），client 看到固定訊息、原因只進 server log：resolver 查詢失敗是 `credential could not be verified`；`iss` 是已設定的 OIDC issuer 的 token 驗不過、或帳號被 resolver 拒絕（`ErrCredentialRefused`）是 `token could not be verified`。`auth.oidc` 開著時 `iss` 不是任何已設定 issuer 的 Bearer 走 `auth.jwt`（沒設 `auth.jwt` 就被拒，訊息 `bearer tokens are not accepted`），見 [auth.md](auth.md#憑證與優先序)。`auth.resolver_timeout` 大於 0 時，逾時後才回來的答案被拒，連「未綁定」也不例外，不會放行 `AllowsUnbound` 的 procedure |

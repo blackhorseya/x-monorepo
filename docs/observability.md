@@ -28,12 +28,12 @@
   worker 沒有 HTTP server，這些只走 OTLP（60s 一次）
 - **rpc 不延續外部帶進來的 `traceparent`**。信不信任遠端 trace 由各 composition root 在程式裡宣告（`apps/rpc` 的 `TraceOptions` 是 `server.DistrustRemoteTrace()`，併在 `NewServerOptions` 裡用 wire 提供），不是 config、env 或 Helm value，operator 沒有入口能在 rpc 上打開；`server.New` 不帶選項時也是不信任（`pkgs/platform/server/trace_test.go`，protocol path 與 `/api` 兩個 mount、成功與業務錯誤都測）。`server.TrustRemoteTrace()` 仍在 `pkgs/platform/server`，但目前沒有任何服務使用它。
   - **兩種 SDK 狀態都不延續**。要查這張單的 trace，用回應的 `X-Trace-Id`，**不要**用自己送進來的 trace id。
-    - rpc 開 SDK（`otel.endpoint` 有設）：server span 是新的 root，呼叫端的 span 只留成一個 link，`X-Trace-Id`（成功與錯誤都有）是 rpc 自己的。
+    - rpc 開 SDK（`otel.endpoint` 有設）：server span 是新的 root，呼叫端的 span 只留成一個 link，`X-Trace-Id`（進到 interceptor chain 的呼叫，成功與錯誤都有）是 rpc 自己的。
     - rpc 關 SDK（`otel.endpoint` 空）：tracer 是 no-op，而 no-op tracer 會原樣傳遞 parent 的 trace id，所以 `otel.New` 在這時給**空的 propagator**，不讀也不寫 trace header（`pkgs/platform/otel/propagation_test.go`；不是設定項，沒有 tracer 就沒有 trace）。rpc 不回 `X-Trace-Id`／`traceparent`，外部 ID 不會出現在回應。
   - SDK 開關兩格由 `apps/rpc/trace_test.go` 的 `TestTrace_RPCDistrustsAnExternalTraceparent` 釘住（帶外部 `traceparent` 打 `AdminService.ListPoison`）：開 SDK → `X-Trace-Id` 有效且 ≠ 外部 ID；關 SDK → 回應沒有 `X-Trace-Id` 也沒有 `traceparent`。
   - rpc 沒有下游呼叫，所以沒有「轉送 `traceparent`」的問題；以後新增下游呼叫時，要把「轉送」這一格（與測試）補回來。
 - **有 `otel.endpoint` 才推 OTLP**：traces 走 batcher、metrics 多一個 periodic reader、logs 走 batch processor；`otelconnect`
-  interceptor 掛最外層，每個 RPC 一個 span。endpoint 空 = tracer no-op、logger 只寫 stdout、不 dial
+  interceptor 掛最外層，每個進到 interceptor chain 的 RPC 一個 span（沒進 chain 的見 [error-codes.md](error-codes.md)）。endpoint 空 = tracer no-op、logger 只寫 stdout、不 dial
 - **span 的來源**：RPC 由 `otelconnect`；`/api/docs`、`/api/openapi/*` 等普通 route 由 `otelgin`（filter 掉 RPC prefix、
   `/api/healthz`、`/api/readyz`、`/api/metrics`，不會重複）；每條 SQL 由 `platform/postgres` 自己的小 gorm plugin 掛在 request span 底下（只有 SQL 形狀，不帶變數；不用
   `gorm.io/plugin/opentelemetry`，它會把 ClickHouse / MySQL driver 拖進 binary）
