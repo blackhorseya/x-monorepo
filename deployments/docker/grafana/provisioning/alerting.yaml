@@ -207,7 +207,14 @@ groups:
           __dashboardUid__: x-monorepo-rpc
           __panelId__: "29"
 
-      # No lag series at all: the lag rules above have nothing to evaluate.
+      # Neither a lag series nor runtime metrics from a service named "worker". Each half alone can be normal: a worker
+      # with no consumers registered exports no eventbus_consumer_lag, and a worker may export under another job.
+      # The rule relies on `job` = "worker". `job` is otel.service_name, or the executable name when that is empty:
+      # "worker" for ./bin/worker, "app" in the image (ENTRYPOINT /app), so an idle worker run from the image fires
+      # this rule unless APP_OTEL_SERVICE_NAME=worker is set (Helm: worker.extraEnv).
+      # Not covered: lag series that disappear while a service named "worker" keeps exporting (consumers removed).
+      # `worker prune` / `worker poison` export under the same service name, so a run makes the condition false for
+      # a few minutes.
       - uid: x-monorepo-eventbus-absent
         title: Eventbus metrics absent
         condition: C
@@ -218,7 +225,7 @@ groups:
             model:
               refId: A
               instant: true
-              expr: absent(eventbus_consumer_lag)
+              expr: absent(eventbus_consumer_lag) and on() absent(go_goroutine_count{job="worker"})
           - refId: C
             datasourceUid: __expr__
             model:
@@ -232,12 +239,14 @@ groups:
         execErrState: Error
         labels: { severity: warning, service: worker }
         annotations:
-          summary: "no worker has exported eventbus_consumer_lag for 10 minutes"
+          summary: 'no eventbus_consumer_lag and no runtime metrics from job="worker" for 10 minutes'
           description: >-
-            There is no eventbus_consumer_lag series. Possible causes include no worker running, an OTLP export that does
-            not reach the collector (otel.endpoint), a worker with no consumers registered, or failing lag queries. To
-            tell them apart, check the worker process, its otel.endpoint, whether any bounded context registers a
-            consumer, and the worker's log.
+            There is no eventbus_consumer_lag series and no go_goroutine_count series with job="worker". Possible causes
+            include no worker running, otel.endpoint not set or an export that does not reach the collector, a failing
+            metric collection (when an eventbus gauge query fails, the worker exports none of its metrics for that
+            interval), or a worker with no consumers that exports under another service name. To tell them apart, check
+            the worker process, its otel.endpoint, its stderr for `eventbus: ...` lines (plain text, not the JSON log),
+            and compare `count by (job) (go_goroutine_count)` with its otel.service_name.
 
   - orgId: 1
     name: rpc-auth
