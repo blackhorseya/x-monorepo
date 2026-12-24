@@ -6,8 +6,8 @@
 # so rules on their values aggregate with max, never sum (the absent rule only asks whether a series exists). The rpc-auth group reads counters
 # (auth_decisions_total, rpc_server_call_duration_seconds_count), which are summed across replicas. Thresholds are a laptop/demo starting point —
 # a deployment tunes them here, and routes them by attaching a notification policy to the
-# severity label (nothing is provisioned for delivery: the alerts show in Alerting → Alert rules
-# and as state on the "Worker — eventbus" panels of the x-monorepo / service dashboard).
+# severity label (nothing is provisioned for delivery: the alerts show in Alerting → Alert rules,
+# and the rules that name a panel (__panelId__) also as state on it in the x-monorepo / service dashboard).
 apiVersion: 1
 
 groups:
