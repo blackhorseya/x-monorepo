@@ -27,6 +27,8 @@ run-name: "[release] ${{ github.event.workflow_run.head_sha || github.sha }}"
 #   2. HEAD_SHA is an ancestor of origin/main (after checkout). `branches: [main]` under workflow_run
 #      matches a name. Inferred, not tested: a ci run on a tag named main, or on a fork's main branch,
 #      matches it too. For the fork PR, actions/checkout v7's own fork check refuses before step 2.
+# A workflow_run run also uses the default branch's copy of this file (same two pages), so a PR's CI does
+# not run the PR's changes to release.yml before they are merged.
 # This is not enforcement. A run uses the workflow file of its own ref
 # (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows), so a hand-started run on
 # a ref without these checks (a branch or v* tag from before them), or on a file that someone with write
@@ -207,7 +209,7 @@ jobs:
       # `gh attestation verify <file> --repo blackhorseya/x-monorepo`). cosign already signs
       # checksums.txt; this is the per-archive statement of which workflow run built it. The images'
       # provenance comes from buildx (--sbom / dockers_v2), not from here. Exact tag on purpose:
-      # No pull request runs release.yml, so a tag that does not resolve breaks a release, not a PR.
+      # A PR's CI does not run its changes to this file (header): a tag that does not resolve breaks a release, not a PR.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

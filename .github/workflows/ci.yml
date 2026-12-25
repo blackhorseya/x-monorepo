@@ -285,7 +285,7 @@ jobs:
           best_effort kubectl -n x-monorepo logs -l app.kubernetes.io/name=x-monorepo --all-containers --tail=200
 
   # ── release config: the snapshot must build before anyone tags ─────────────
-  # No pull request runs release.yml (its triggers: the header of release.yml), so this job also exercises the two
+  # A PR's CI does not run its changes to release.yml before merge (header of release.yml), so this job also exercises the two
   # things that broke v0.26.0's first attempts after green PRs: the signing flags against the
   # cosign that cosign-installer actually installs (#119) — same cosign-installer tag and
   # cosign-release as release.yml (rekor-canary.yml reads it from there), keep them equal — and, in actions-resolve below, that every action ref exists.
