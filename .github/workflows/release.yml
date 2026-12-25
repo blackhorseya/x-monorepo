@@ -1,7 +1,7 @@
 name: release
 run-name: "[release] ${{ github.event.workflow_run.head_sha || github.sha }}"
 
-# Every green CI run on main becomes a release (same shape as kxcw-goapi-v2):
+# Every green CI run on main becomes a release:
 #   prepare   release-drafter → draft release "vX.Y.Z" with notes from the merged PRs' titles
 #   build     goreleaser on that commit → archives onto the draft + one multi-arch image per
 #             app on ghcr, all tagged vX.Y.Z before anything is published. Every image carries an SBOM and
