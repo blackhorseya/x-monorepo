@@ -13,7 +13,7 @@ kubectl -n "$ns" port-forward "svc/$release-rpc" "$port:80" >"$pf_log" 2>&1 &
 pf=$!
 trap 'kill $pf 2>/dev/null || true' EXIT
 for ((_try18 = 1; _try18 <= 30; _try18++)); do curl -fsS "$api/readyz" >/dev/null 2>&1 && break; sleep 1; done
-curl -fsS "$api/readyz" >/dev/null || { echo "smoke: /api/readyz never answered 200"; echo "smoke: kubectl port-forward printed:" >&2; cat "$pf_log" >&2; exit 1; }
+curl -fsS "$api/readyz" >/dev/null || { echo "smoke: /api/readyz did not answer 200"; echo "smoke: kubectl port-forward printed:" >&2; cat "$pf_log" >&2; exit 1; }
 version=$(curl -fsS "$api/version") || exit 1
 echo "smoke: running $version"
 

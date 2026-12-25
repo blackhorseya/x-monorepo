@@ -337,7 +337,7 @@ tasks:
       - for: { var: MODULES, split: "\n" }
         cmd: |
           prof={{.BIN_DIR}}/coverage-$(echo {{shellQuote .ITEM}} | tr / _).out
-          out=$(cd {{shellQuote .ITEM}} && go test -coverprofile="$prof" ./...) || { rc=$?; printf '%s\n' "$out" >&2; echo "cover: go test failed in "{{shellQuote .ITEM}} >&2; exit $rc; }
+          out=$(cd {{shellQuote .ITEM}} && go test -coverprofile="$prof" ./...) || { rc=$?; printf '%s\n' "$out" >&2; echo "cover: coverage failed in "{{shellQuote .ITEM}} >&2; exit $rc; }
           printf '%-16s ' {{.ITEM}}; go tool cover -func="$prof" | tail -1
 
   # ── Build / run ─────────────────────────────────────────────────────────────

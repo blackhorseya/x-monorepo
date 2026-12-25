@@ -24,7 +24,7 @@ in_work() { ( cd "$work" && "$@" ); }
 key_step() {
   local step=$1 step_out step_rc; shift
   capture -2 step_out step_rc in_work "$@" || exit 1
-  [ "$step_rc" = 0 ] || { printf '%s\n' "$step_out" >&2; echo "FAIL: $step (exit $step_rc)" >&2; exit "$step_rc"; }
+  [ "$step_rc" = 0 ] || { printf '%s\n' "$step_out" >&2; echo "FAIL: $step did not complete (exit $step_rc)" >&2; exit "$step_rc"; }
 }
 
 # signs_cmd <artifact>: the signs entry — cmd, args and the signature template, with goreleaser's

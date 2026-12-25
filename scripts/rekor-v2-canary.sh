@@ -44,7 +44,7 @@ if [ -z "$cfg" ]; then
   found=$(find "$tuf" -path '*/targets/signing_config*.json' -type f) || exit $?
   _c41a=$(value_of -ok 1 grep -c . <<<"$found") || exit 1; [ "$_c41a" = 1 ] || {
     echo "FAIL: expected one signing_config*.json among cosign's TUF targets, found:"; echo "${found:-  (none)}"
-    echo "Possible causes: cosign could not fetch the signing config, or its TUF layout or the file's name changed ($issue). What cosign initialize printed tells them apart:"
+    echo "What cosign initialize printed ($issue):"
     printf '%s\n' "$err"; exit 1
   }
   cfg=$found
