@@ -54,12 +54,12 @@ fi
 # naming its log with a non-empty string url. jq exits 0 on zero inputs (an empty or blank file) and
 # cosign initialize only warns when it cannot fetch the signing config, so "jq succeeded" proves
 # nothing until the shape is checked (#235).
-jq -e -s 'length == 1 and (.[0] | type == "object" and (.rekorTlogUrls | type == "array" and length > 0 and all(.[]; type == "object" and (.url | type == "string" and length > 0))))' "$cfg" >/dev/null 2>&1 \
+jq -e -s 'length == 1 and (.[0] | type == "object" and (.rekorTlogUrls | type == "array" and length > 0 and all(.[]; type == "object" and (.url | type == "string" and length > 0))))' "$cfg" >/dev/null \
   || { echo "FAIL: $cfg is not one JSON signing config with a non-empty rekorTlogUrls array of logs that each have a url (empty, blank, truncated or malformed): nothing was verified"; exit 1; }
 logs=$(jq -c '.rekorTlogUrls' "$cfg") || exit $?
 
 version=""   # only names the cosign version in the report below; the log check does not use it, so a failing `cosign version` is said and the check goes on
-capture version_text version_rc cosign version 2>/dev/null || exit 1
+capture version_text version_rc cosign version || exit 1
 if [ "$version_rc" = 0 ]; then version=$(printf '%s\n' "$version_text" | sed -n 's/^GitVersion: *//p') || exit 1; else echo "rekor-v2-canary: cosign version failed (exit $version_rc)" >&2; fi
 bad=$(jq -r '.[] | select(.majorApiVersion != 1) | "  \(.url)  majorApiVersion=\(.majorApiVersion)  validFor=\(.validFor | tojson)  operator=\(.operator)"' <<<"$logs") || exit $?
 if [ -n "$bad" ]; then

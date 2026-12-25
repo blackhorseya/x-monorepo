@@ -17,15 +17,23 @@ list_uses() {   # the YAML key only, not prose mentioning `uses:`
 capture uses rc list_uses || exit 1
 [ "$rc" = 0 ] || { echo "actions-resolve: listing the uses: lines exited $rc" >&2; exit 2; }
 [ -n "$uses" ] || { echo "actions-resolve: no uses: line found under .github" >&2; exit 2; }
+# resolves <api path>: true when gh api reads it; otherwise gh's own message is kept in $errs, shown only if no lookup succeeds
+resolves() {
+  local out out_rc
+  capture -2 out out_rc gh api "$1" --silent || exit 1
+  [ "$out_rc" = 0 ] || { errs+="      gh api $1 (exit $out_rc): $out"$'\n'; return 1; }
+}
 while IFS= read -r use; do
   repo=${use%%@*}; ref=${use##*@}
   repo=$(printf '%s' "$repo" | cut -d/ -f1,2) || exit $?   # owner/repo/sub/path → owner/repo
-  if gh api "repos/$repo/git/ref/tags/$ref" --silent 2>/dev/null \
-    || gh api "repos/$repo/git/ref/heads/$ref" --silent 2>/dev/null \
-    || { [[ $ref =~ ^[0-9a-f]{40}$ ]] && gh api "repos/$repo/git/commits/$ref" --silent 2>/dev/null; }; then
+  errs=""
+  if resolves "repos/$repo/git/ref/tags/$ref" \
+    || resolves "repos/$repo/git/ref/heads/$ref" \
+    || { [[ $ref =~ ^[0-9a-f]{40}$ ]] && resolves "repos/$repo/git/commits/$ref"; }; then
     echo "ok    $use"
   else
-    echo "MISSING $use (no tag, branch or commit named $ref in $repo)"; fail=1
+    echo "UNRESOLVED $use (could not resolve $ref in $repo as a tag, branch or commit)"; fail=1
+    printf '%s' "$errs"
   fi
 done <<<"$uses"
 exit $fail

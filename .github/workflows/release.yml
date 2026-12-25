@@ -75,11 +75,11 @@ jobs:
             echo "manual dispatch: releasing \`$HEAD_SHA\` unconditionally" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          capture base describe_rc git describe --tags --abbrev=0 --match 'v*' "$HEAD_SHA" 2>/dev/null || exit 1
-          if [ "$describe_rc" != 0 ]; then base=""; echo "git describe exited $describe_rc: no tag reachable from $HEAD_SHA, releasing" >&2; fi
+          capture base describe_rc git describe --tags --abbrev=0 --match 'v*' "$HEAD_SHA" || exit 1
+          if [ "$describe_rc" != 0 ]; then base=""; echo "git describe exited $describe_rc: no tag to compare $HEAD_SHA against, releasing" >&2; fi
           if [ -z "$base" ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
-            echo "no previous tag reachable from \`$HEAD_SHA\`: releasing" >> "$GITHUB_STEP_SUMMARY"
+            echo "no tag to compare \`$HEAD_SHA\` against (see the step log): releasing" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # scripts/releasable.sh owns the list of paths that change no shipped artifact;
@@ -295,28 +295,28 @@ jobs:
           pr=$(gh pr list --repo "$REPO" --head "$branch" --json number --jq '.[0].number') || exit $?
           # Non-zero when the list or the filter fails, so "no runs yet" ([]) and "could not read" differ.
           my_runs() {
-            gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" 2>/dev/null \
+            gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
               | jq -c --arg repo "$REPO" --arg branch "$branch" --arg sha "$sha" --argjson pr "$pr" \
                 '[.workflow_runs[]
                   | select(.head_repository.full_name == $repo and .head_branch == $branch and .head_sha == $sha)
                   | select((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr))
-                  | {id, path, status, conclusion}]' 2>/dev/null
+                  | {id, path, status, conclusion}]'
           }
           # A run waiting for approval is status=completed, conclusion=action_required on the REST
           # API (status=action_required is only what the list filter accepts), so test both.
           awaiting='(.status == "action_required" or .conclusion == "action_required")'
-          ci_past_gate() { jq -e ".[] | select(.path == \".github/workflows/ci.yml\" and ($awaiting | not))" <<<"$1" >/dev/null 2>&1; }
+          ci_past_gate() { jq -e ".[] | select(.path == \".github/workflows/ci.yml\" and ($awaiting | not))" <<<"$1" >/dev/null; }
           runs='[]'
           past_gate=""
           for ((_poll = 1; _poll <= 12; _poll++)); do
             capture now now_rc my_runs || exit 1
             if [ "$now_rc" = 0 ]; then runs=$now; fi
             if ci_past_gate "$runs"; then past_gate=1; fi
-            capture rows rc jq -r ".[] | select($awaiting) | \"\\(.id) \\(.path)\"" <<<"$runs" 2>/dev/null || exit 1
+            capture rows rc jq -r ".[] | select($awaiting) | \"\\(.id) \\(.path)\"" <<<"$runs" || exit 1
             if [ "$rc" != 0 ]; then rows=""; echo "jq over the runs exited $rc: nothing to approve this round" >&2; fi   # whatever it printed before dying is not a list to act on
             while read -r id path; do
               [ -n "$id" ] || continue
-              if gh api -X POST "repos/$REPO/actions/runs/$id/approve" >/dev/null 2>&1; then
+              if gh api -X POST "repos/$REPO/actions/runs/$id/approve" >/dev/null; then
                 [ "$path" != .github/workflows/ci.yml ] || past_gate=1   # accepted: CI starts, whatever the next read says
               else
                 echo "approve of run $id failed" >> "$RUNNER_TEMP/approve-errors.txt"

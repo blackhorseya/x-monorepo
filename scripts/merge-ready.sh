@@ -38,7 +38,7 @@ echo "  head   $head   (PR head)"
 # ── checks: complete, none pending / failing ──
 # gh pr checks exits 1 when a check failed and 8 when checks are pending, and prints the list either way; any other
 # status is gh itself failing, and an unreadable list is not "no checks" (#462)
-capture buckets rc gh pr checks "$pr" --repo "$repo" --json bucket -q '.[].bucket' 2>/dev/null || exit 1
+capture buckets rc gh pr checks "$pr" --repo "$repo" --json bucket -q '.[].bucket' || exit 1
 case $rc in
   0|1|8) ;;
   *) echo "NOT READY: gh pr checks failed (exit $rc) — the checks of PR #$pr could not be read" >&2; exit 1 ;;

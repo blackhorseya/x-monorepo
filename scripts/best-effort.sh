@@ -64,8 +64,9 @@ capture() {
 }
 
 # value_of [-ok N] <command…> — the command's stdout, when it succeeded: exit 0, or <= N with -ok N (grep -c / pgrep: 1 = nothing found).
-# When it FAILED it prints the reason on stderr, prints NOTHING on stdout (not the half it wrote before it died) and returns the command's own
-# exit status. A failed read is a failure of the caller, never an empty value:
+# The command's stderr is NOT redirected: it goes to the caller's stderr, on success too, exactly as in `out=$(cmd)`.
+# When it FAILED it prints the command and its status on stderr after that, prints NOTHING on stdout (not the half it wrote before it died)
+# and returns the command's own exit status. A failed read is a failure of the caller, never an empty value:
 #   n=$(value_of -ok 1 grep -c ready "$log") || return
 # It returns 1 when it cannot do its own job (no command, no temp file).
 value_of() {
@@ -73,7 +74,7 @@ value_of() {
   if [ "${1:-}" = -ok ]; then ok=$2; shift 2; fi
   [ "$#" -gt 0 ] || return 1
   _vo_f=$(mktemp "${TMPDIR:-/tmp}/value_of.XXXXXX") || return 1
-  "$@" > "$_vo_f" 2>/dev/null || _vo_rc=$?
+  "$@" > "$_vo_f" || _vo_rc=$?
   if [ "$_vo_rc" -le "$ok" ]; then
     cat "$_vo_f" || { rm -f "$_vo_f"; return 1; }
     rm -f "$_vo_f" || return 1

@@ -19,7 +19,7 @@ _lib=${BASH_SOURCE[0]%/*}; [ "$_lib" != "${BASH_SOURCE[0]}" ] || _lib=.   # this
 head=${2:-HEAD}
 base=${1:-}
 if [ -z "$base" ]; then
-  capture base describe_rc git describe --tags --abbrev=0 --match 'v*' "$head" 2>/dev/null || exit 1
+  capture base describe_rc git describe --tags --abbrev=0 --match 'v*' "$head" || exit 1
   [ "$describe_rc" = 0 ] || { base=""; echo "releasable: git describe exited $describe_rc (no v* tag reachable from $head?)" >&2; }
 fi
 if [ -z "$base" ]; then
