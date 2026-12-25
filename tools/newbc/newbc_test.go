@@ -226,8 +226,9 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 	}
 }
 
-// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it. The tree is
-// read as Go reads it, from a checkout whose path is taken literally.
+// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it. Files Go
+// ignores by name do not count, files behind a build constraint do, and the checkout's path is taken
+// literally.
 func TestCollisionRuleFollowsTheTree(t *testing.T) {
 	declare := func(file, header string) func(*testing.T, string) {
 		return func(t *testing.T, root string) {
@@ -283,8 +284,8 @@ func TestCollisionRuleFollowsTheTree(t *testing.T) {
 	}
 }
 
-// goFiles lists what go/build reads; a directory the plan has yet to create has nothing, and one that
-// cannot be read is an error.
+// goFiles leaves out names starting with _ or . and files not ending in .go, lists a symlink to a regular
+// file, returns nothing for a directory that does not exist, and errors on one that cannot be read.
 func TestGoFiles(t *testing.T) {
 	root := t.TempDir()
 	for _, rel := range []string{"d/a.go", "d/a_test.go", "d/_b.go", "d/.c.go", "d/e.txt", "d/sub.go/f.go", "linked"} {
