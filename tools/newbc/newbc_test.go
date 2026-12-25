@@ -100,6 +100,16 @@ func gen(root string, args ...string) (code int, stderr string) {
 // The product contract: a refused request changes nothing, not one byte and not one new file.
 func TestRefusalChangesNothing(t *testing.T) {
 	longName := strings.Repeat("a", maxNameLen+1)
+	// handWrite replaces old, once, in a shared file: code somebody added to apps/ by hand.
+	handWrite := func(rel, old, new string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			src := read(t, root, rel)
+			if strings.Count(src, old) != 1 {
+				t.Fatalf("%s does not hold %q once", rel, old)
+			}
+			write(t, root, rel, []byte(strings.Replace(src, old, new, 1)))
+		}
+	}
 	// toolFile puts, beside a package apps/rpc imports, a program run by hand: package main, behind a
 	// build constraint.
 	toolFile := func(file string) func(*testing.T, string) {
@@ -138,6 +148,13 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"collides: two imports", []string{"config"}, nil, `name "config" collides with an import in apps/rpc/app.go`},
 		{"collides: a tool file sorting before the package", []string{"config"}, toolFile("aaa_generate.go"), `name "config" collides with an import in apps/rpc/app.go`},
 		{"collides: a tool file sorting after the package", []string{"config"}, toolFile("zzz_generate.go"), `name "config" collides with an import in apps/rpc/app.go`},
+		{"collides: a parameter declared twice", []string{"ledger"},
+			handWrite("apps/rpc/app.go", "// new-bc:mount-param\n", "ledger int,\n// new-bc:mount-param\n"),
+			`name "ledger" collides with a declaration in apps/rpc/app.go`},
+		{"collides: a variable of a function literal", []string{"ledger", "--events"},
+			handWrite("apps/worker/consumers.go", "func NewConsumers(\n", "var NewConsumers = func(\nledger int,\n"),
+			`name "ledger" collides with a variable in apps/worker/consumers.go`},
+		{"toolchain: init", []string{"init"}, nil, `name "init" cannot be a bounded context`},
 		{"collides: standard library import", []string{"context", "--events"}, nil, `name "context" collides with an import in apps/rpc/app.go`},
 		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/`},
 		{"SQL reserved word", []string{"order"}, nil, `name "order" is a reserved word in PostgreSQL`},
