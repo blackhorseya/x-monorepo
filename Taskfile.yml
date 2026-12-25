@@ -356,9 +356,9 @@ tasks:
         sh: '[ -x {{.BIN_DIR}}/kubeconform ] && echo {{.BIN_DIR}}/kubeconform || echo kubeconform'
       PROFILES:
         sh: ls {{.CHART}}/ci/*.yaml
-      # One URL per resource: the CRD groups listed here come from CRDs-catalog, every other group from the Kubernetes
-      # schemas. `-cache` keeps successful downloads only, so a CRD left to the fallback would ask the first source again
-      # (404) on every run. Add a new CRD group to the list: without it the check still passes, but needs the network.
+      # One URL per resource: the CRD groups listed here come from CRDs-catalog, every other group is asked of the
+      # Kubernetes schemas first. `-cache` keeps successful downloads only, so a CRD left to the fallback would ask the
+      # first source again (404) on every run. Add a new CRD group to the list: without it the check still passes, but needs the network.
       # The template has to end in `json`, or kubeconform appends its default path to it.
       SCHEMA_LOCATION: 'https://raw.githubusercontent.com/{{"{{"}}if eq .Group "monitoring.coreos.com" "keda.sh"{{"}}"}}datreeio/CRDs-catalog/main/{{"{{"}}.Group{{"}}"}}/{{"{{"}}.ResourceKind{{"}}"}}_{{"{{"}}.ResourceAPIVersion{{"}}"}}{{"{{"}}else{{"}}"}}yannh/kubernetes-json-schema/master/{{"{{"}}.NormalizedKubernetesVersion{{"}}"}}-standalone{{"{{"}}.StrictSuffix{{"}}"}}/{{"{{"}}.ResourceKind{{"}}"}}{{"{{"}}.KindSuffix{{"}}"}}{{"{{"}}end{{"}}"}}.json'
     cmds:

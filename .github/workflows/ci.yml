@@ -236,8 +236,9 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with: { version: v4.3.0 }
       # The schemas kubeconform downloads (KUBECONFORM_CACHE below; it must exist, hence the mkdir): with all of them
-      # cached, task helm-check fetches none. Keyed on what decides which ones are asked for; Chart.yaml is left out, a
-      # version bump changes no resource kind. Same rule as every other cache: only setup's `write` saves.
+      # cached, and every CRD group listed in Taskfile.yml's SCHEMA_LOCATION, task helm-check fetches none. Keyed on
+      # what decides which ones are asked for; Chart.yaml is left out, a version bump changes no resource kind. Same
+      # rule as every other cache: only setup's `write` saves.
       - run: mkdir -p ~/.cache/kubeconform
       - if: steps.setup.outputs.write == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
