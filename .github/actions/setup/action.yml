@@ -90,7 +90,8 @@ runs:
 
     # Build cache: GOCACHE only, one per group of jobs that compile the same way (plan.sh), refreshed
     # weekly. A group's saver is the one job whose compile set contains the others'; the rest read.
-    # restore-keys stay inside the group and fall back to the previous week.
+    # restore-keys stay inside the group: on a miss, the most recently created entry of that group that
+    # can still be restored, not necessarily last week's.
     - id: gobuild-rw
       if: inputs.go-cache == 'true' && steps.plan.outputs.group != '' && steps.plan.outputs.save_build == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

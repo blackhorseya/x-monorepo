@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Every `uses: owner/repo[/path]@ref` in .github must resolve on GitHub — a tag, a branch or a
 # commit. actionlint checks the YAML, not the remote: `sigstore/cosign-installer@v4` passed every
-# PR check and broke the first release on main (#115), because release.yml only ever runs there.
+# PR check and broke the first release on main (#115): a PR's CI does not run the PR's changes to
+# release.yml before they are merged (release.yml's header).
 # ci.yml's actions-resolve job runs this on every PR; locally: scripts/actions-resolve.sh (needs gh).
 set -euo pipefail
 _lib=${BASH_SOURCE[0]%/*}; [ "$_lib" != "${BASH_SOURCE[0]}" ] || _lib=.   # this script's own directory, whatever the cwd (parameter expansion only)

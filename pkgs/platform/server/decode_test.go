@@ -22,8 +22,8 @@ import (
 // connect-go v2 reads the request inside the handler, so a body that does not decode now runs the
 // whole interceptor chain first. v1 decoded before the chain: a malformed body from an anonymous
 // caller got 400 invalid_argument, no X-Request-Id, no access line and no rate-limit token.
-// Accepted by Sean (#553, decision d-20261111053749428610); this test pins the new behaviour at the real
-// entry, an HTTP request to server.New with auth required and a one-token rate limit.
+// The new behaviour is accepted on purpose (#553); this test pins it at the real entry, an HTTP request
+// to server.New with auth required and a one-token rate limit.
 func TestDecodeFailure_RunsInsideTheInterceptors(t *testing.T) {
 	const key = "ops-key-0123456789abc"
 	post := func(ts *httptest.Server, headers map[string]string, body string) (int, http.Header, map[string]any) {
