@@ -16,7 +16,21 @@ run-name: "[release] ${{ github.event.workflow_run.head_sha || github.sha }}"
 #             the release-gate dispatch queues behind the approved pull_request run, see release-gate.yml). Needs the repo
 #             setting "Allow GitHub Actions to create and approve pull requests"; without it the
 #             branch is pushed and the step summary links the compare page.
-# Nothing deploys. workflow_dispatch re-runs the whole chain for the current main HEAD.
+# Nothing deploys.
+#
+# What may be released: the release.yml on main releases only commits in main's history. To start it by
+# hand, pick main (workflow_dispatch re-runs the whole chain for main's HEAD). `prepare` checks two things,
+# both before any script from the tree runs; the failing step tells which one it was.
+#   1. The run's ref is refs/heads/main (first step). A workflow_run run has the default branch as its ref,
+#      a hand-started one the branch or tag it was started on:
+#      https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+#   2. HEAD_SHA is an ancestor of origin/main (after checkout). `branches: [main]` under workflow_run
+#      matches a name. Inferred, not tested: a ci run on a tag named main, or on a fork's main branch,
+#      matches it too. For the fork PR, actions/checkout v7's own fork check refuses before step 2.
+# This is not enforcement. A run uses the workflow file of its own ref
+# (https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows), so a hand-started run on
+# a ref without these checks (a branch or v* tag from before them), or on a file that someone with write
+# access changed, is not bound by them.
 #
 # workflow_run has no paths-ignore, so `prepare` gates by hand: diff the commit against the last
 # published tag (scripts/releasable.sh) and skip the whole chain when nothing shipped changed. The
@@ -62,10 +76,28 @@ jobs:
       release: ${{ steps.gate.outputs.release }}
       tag: ${{ steps.draft.outputs.tag_name }}
     steps:
+      # The two checks of the header. A failing step, not a job `if:`: a skipped chain looks green.
+      - name: the run's ref is main
+        run: |
+          if [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+            echo "::error::release.yml releases from refs/heads/main only, this run's ref is ${GITHUB_REF:-unset}: start it on main"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.HEAD_SHA }}
-          fetch-depth: 0   # tags, for the diff base
+          fetch-depth: 0   # tags, for the diff base; all branches, for the next step's origin/main
+      # git only: nothing from the checked-out tree runs before this has passed. The full ref name, because
+      # a tag called origin/main would win over the short one.
+      - name: the commit to release is in main's history
+        run: |
+          rc=0
+          git merge-base --is-ancestor "$HEAD_SHA" refs/remotes/origin/main || rc=$?
+          case $rc in
+            0) ;;
+            1) echo "::error::$HEAD_SHA is not in main's history: not releasing it"; exit 1 ;;
+            *) echo "::error::main-history check failed for $HEAD_SHA: git merge-base exited $rc"; exit 1 ;;
+          esac
       - id: gate
         name: Anything to release since the last tag?
         run: |
@@ -124,7 +156,7 @@ jobs:
       # Share the Go build cache with ci.yml's release-snapshot job (plan.sh group "cross"): same 12
       # cross-compile targets and flags (-X only changes the link step). What this run may do depends on
       # its trigger. workflow_run: GitHub gives read-only access to the default branch's caches, so it
-      # restores the group's entry and never writes. workflow_dispatch on main: plan.sh gives write=true
+      # restores the group's entry and never writes. workflow_dispatch (main only, see the header): plan.sh gives write=true
       # and save_build=true, so it saves the cross entry when the save conditions in docs/ci.md hold (for
       # one, this week's entry does not exist yet). A missing entry only makes the cross-compiles cold
       # (slower), it cannot change the result. The default scope would be this job's name, "build", i.e.
@@ -175,7 +207,7 @@ jobs:
       # `gh attestation verify <file> --repo blackhorseya/x-monorepo`). cosign already signs
       # checksums.txt; this is the per-archive statement of which workflow run built it. The images'
       # provenance comes from buildx (--sbom / dockers_v2), not from here. Exact tag on purpose:
-      # release.yml runs only on main, so a tag that does not resolve breaks a release, not a PR.
+      # No pull request runs release.yml, so a tag that does not resolve breaks a release, not a PR.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
