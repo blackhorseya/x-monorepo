@@ -71,7 +71,7 @@ twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
 		Short: "one message in full: metadata and payload (proto bytes, base64)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			bc, offsets, err := target(args)
+			bc, offsets, err := poisonTarget(args)
 			if err != nil {
 				return err
 			}
@@ -89,7 +89,7 @@ twice is two rows. <bc> is one of: ` + strings.Join(schemas, ", ") + `.`,
 			Long:  long,
 			Args:  cobra.MinimumNArgs(2),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				bc, offsets, err := target(args)
+				bc, offsets, err := poisonTarget(args)
 				if err != nil {
 					return err
 				}
@@ -141,8 +141,8 @@ func withDB(cmd *cobra.Command, load func() (*config.AppConfig, error), fn func(
 	return fn(cmd.Context(), db)
 }
 
-// target parses "<bc> <offset>...|all": all = no offsets = every row.
-func target(args []string) (string, []int64, error) {
+// poisonTarget parses "<bc> <offset>...|all": all = no offsets = every row.
+func poisonTarget(args []string) (string, []int64, error) {
 	bc, err := schemaOf(args[0])
 	if err != nil {
 		return "", nil, err

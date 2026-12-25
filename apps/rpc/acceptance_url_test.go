@@ -40,7 +40,7 @@ func TestTemplateURLFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := (&template{base: base}).urlFor("acc_x")
+	got, err := (&dbTemplate{base: base}).urlFor("acc_x")
 	if err != nil || got != "postgres://u:p@localhost:5432/acc_x?sslmode=disable" {
 		t.Fatalf("urlFor = %q, %v", got, err)
 	}

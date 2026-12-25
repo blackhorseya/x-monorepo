@@ -74,10 +74,10 @@ func checkIdentity(t testing.TB, dbURL, want string) {
 	t.Logf("acceptance: current_database() = %s", got)
 }
 
-// template is the migrated database every scenario's own database is copied from. All names carry a
+// dbTemplate is the migrated database every scenario's own database is copied from. All names carry a
 // random run id, so two runs on the same server (-count=2, another package, another agent) never meet,
 // and only what this run created is dropped.
-type template struct {
+type dbTemplate struct {
 	t    *testing.T
 	conn *pgx.Conn // maintenance connection of the server (the database pgtest.URL points at)
 	base *url.URL
@@ -101,23 +101,23 @@ func randomID(t *testing.T) string {
 }
 
 // newTemplate creates the template database, applies apps/migrate to it, and registers its removal.
-func newTemplate(t *testing.T) *template {
+func newTemplate(t *testing.T) *dbTemplate {
 	t.Helper()
 	base, err := checkBaseURL(pgtest.URL(t))
 	if err != nil {
 		t.Fatalf("acceptance: %v", err)
 	}
-	tpl := &template{t: t, conn: pgtest.Conn(t, base.String()), base: base, run: randomID(t), live: map[string]bool{}, dropWait: dropWait}
+	tpl := &dbTemplate{t: t, conn: pgtest.Conn(t, base.String()), base: base, run: randomID(t), live: map[string]bool{}, dropWait: dropWait}
 	tpl.name = "acc_tpl_" + tpl.run
 	c := context.Background()
 
 	// Cleanups run last in, first out: what is registered after the connection runs while it is still open.
-	if _, err := tpl.conn.Exec(c, "CREATE DATABASE "+quote(tpl.name)); err != nil {
+	if _, err := tpl.conn.Exec(c, "CREATE DATABASE "+quoteIdent(tpl.name)); err != nil {
 		t.Fatalf("acceptance: create template database (the role needs CREATEDB when TEST_DATABASE_URL is used): %v", acceptance.DBFailure(c, "CREATE DATABASE", err))
 	}
 	t.Cleanup(func() {
 		tpl.dropRemaining()
-		if _, err := tpl.conn.Exec(c, "DROP DATABASE "+quote(tpl.name)+" WITH (FORCE)"); err != nil {
+		if _, err := tpl.conn.Exec(c, "DROP DATABASE "+quoteIdent(tpl.name)+" WITH (FORCE)"); err != nil {
 			t.Errorf("acceptance: drop template database %s: %v", tpl.name, acceptance.DBFailure(c, "DROP DATABASE", err))
 		}
 	})
@@ -131,11 +131,11 @@ func newTemplate(t *testing.T) *template {
 	// apps/migrate holds the list of every BC's migrations and does not export it, so build and run it
 	// (apps/worker's TestRun_SIGTERM does the same).
 	bin := buildApp(t, t.TempDir(), "migrate")
-	runStep(t, "migrate up", budget(t, migrateLimit), "", childEnv("APP_POSTGRES_URL="+tplURL, "APP_LOG_LEVEL=error"), bin, "up")
+	runStep(t, "migrate up", childBudget(t, migrateLimit), "", childEnv("APP_POSTGRES_URL="+tplURL, "APP_LOG_LEVEL=error"), bin, "up")
 
 	// CREATE DATABASE ... TEMPLATE fails while any session is connected to the template. Nothing connects to it
 	// from here on, and the migrate process is gone; assert that instead of hoping.
-	if _, err := tpl.conn.Exec(c, "ALTER DATABASE "+quote(tpl.name)+" WITH ALLOW_CONNECTIONS false"); err != nil {
+	if _, err := tpl.conn.Exec(c, "ALTER DATABASE "+quoteIdent(tpl.name)+" WITH ALLOW_CONNECTIONS false"); err != nil {
 		t.Fatalf("acceptance: lock template database: %v", acceptance.DBFailure(c, "ALTER DATABASE", err))
 	}
 	if who, err := tpl.sessions(c, tpl.name); err != nil || who != "" {
@@ -144,11 +144,11 @@ func newTemplate(t *testing.T) *template {
 	return tpl
 }
 
-func quote(ident string) string { return pgx.Identifier{ident}.Sanitize() }
+func quoteIdent(ident string) string { return pgx.Identifier{ident}.Sanitize() }
 
 // urlFor is the base URL pointing at database db, checked to reach it as far as pgx can tell offline.
 // checkIdentity then asks the server.
-func (x *template) urlFor(db string) (string, error) {
+func (x *dbTemplate) urlFor(db string) (string, error) {
 	u := *x.base
 	u.Path = "/" + db
 	u.RawPath = ""
@@ -163,7 +163,7 @@ func (x *template) urlFor(db string) (string, error) {
 }
 
 // sessions describes every connection to db other than this one ("" when there is none).
-func (x *template) sessions(c context.Context, db string) (string, error) {
+func (x *dbTemplate) sessions(c context.Context, db string) (string, error) {
 	var who string
 	err := x.conn.QueryRow(c, `SELECT coalesce(string_agg(format('pid %s: user=%s application_name=%s state=%s client=%s', pid, usename, application_name, state, coalesce(client_addr::text, 'local')), '; '), '')
 		FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, db).Scan(&who)
@@ -176,14 +176,14 @@ const dropWait = 5 * time.Second
 var dbSeq atomic.Int64
 
 // make creates one database from the template and checks that its URL reaches it. It runs on t's goroutine.
-func (x *template) make() string {
+func (x *dbTemplate) make() string {
 	x.t.Helper()
 	name := fmt.Sprintf("acc_%s_%d", x.run, dbSeq.Add(1))
 	dbURL, err := x.urlFor(name)
 	if err != nil {
 		x.t.Fatalf("acceptance: %v", err)
 	}
-	q := "CREATE DATABASE " + quote(name) + " TEMPLATE " + quote(x.name)
+	q := "CREATE DATABASE " + quoteIdent(name) + " TEMPLATE " + quoteIdent(x.name)
 	if _, err := x.conn.Exec(context.Background(), q); err != nil {
 		x.t.Fatalf("acceptance: create database %s: %v", name, acceptance.DBFailure(context.Background(), "CREATE DATABASE", err))
 	}
@@ -196,7 +196,7 @@ func (x *template) make() string {
 
 // prepare makes n databases up front, on the test's own goroutine (a godog hook runs on another one,
 // where the checks above could not fail the test).
-func (x *template) prepare(n int) {
+func (x *dbTemplate) prepare(n int) {
 	x.t.Helper()
 	for range n {
 		x.free = append(x.free, x.make())
@@ -204,7 +204,7 @@ func (x *template) prepare(n int) {
 }
 
 // take hands out the next prepared database.
-func (x *template) take() (string, error) {
+func (x *dbTemplate) take() (string, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if len(x.free) == 0 {
@@ -218,7 +218,7 @@ func (x *template) take() (string, error) {
 // drop removes the database behind dbURL. Nothing may be connected to it by then (the rpc and everything a step
 // registered with Env.Defer is closed first); a leftover session fails the scenario and says who it is, and the
 // database is then removed with FORCE at the end of the run.
-func (x *template) drop(c context.Context, dbURL string) error {
+func (x *dbTemplate) drop(c context.Context, dbURL string) error {
 	cfg, err := pgx.ParseConfig(dbURL)
 	if err != nil {
 		return errors.New("drop scenario database: the database url is not a connection string pgx accepts") // err echoes the url
@@ -243,7 +243,7 @@ func (x *template) drop(c context.Context, dbURL string) error {
 	if err != nil {
 		return fmt.Errorf("drop scenario database %s (something was not closed first): %w", name, err)
 	}
-	if _, err := x.conn.Exec(c, "DROP DATABASE "+quote(name)); err != nil {
+	if _, err := x.conn.Exec(c, "DROP DATABASE "+quoteIdent(name)); err != nil {
 		return fmt.Errorf("drop scenario database %s: %w", name, acceptance.DBFailure(c, "DROP DATABASE", err))
 	}
 	x.mu.Lock()
@@ -254,7 +254,7 @@ func (x *template) drop(c context.Context, dbURL string) error {
 
 // dropRemaining removes, with FORCE, what the run made and no scenario dropped (databases never handed out, or
 // kept by a failed drop). The failure that left them has been reported already; this only keeps the server clean.
-func (x *template) dropRemaining() {
+func (x *dbTemplate) dropRemaining() {
 	x.mu.Lock()
 	names := make([]string, 0, len(x.live))
 	for n := range x.live {
@@ -262,7 +262,7 @@ func (x *template) dropRemaining() {
 	}
 	x.mu.Unlock()
 	for _, n := range names {
-		if _, err := x.conn.Exec(context.Background(), "DROP DATABASE "+quote(n)+" WITH (FORCE)"); err != nil {
+		if _, err := x.conn.Exec(context.Background(), "DROP DATABASE "+quoteIdent(n)+" WITH (FORCE)"); err != nil {
 			x.t.Errorf("acceptance: drop leftover database %s: %v", n, acceptance.DBFailure(context.Background(), "DROP DATABASE", err))
 		}
 	}

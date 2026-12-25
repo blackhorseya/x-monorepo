@@ -558,10 +558,10 @@ tasks:
       - '{{.COMPOSE}} -f deployments/docker/docker-compose.yaml down -v'
 
   new-bc:
-    desc: 'task new-bc -- <name> [--events] → scaffold a bounded context (pkgs/, protos/, migration, one entry in each shared file), then gen, tidy, wire; a name must match scripts/bcs.jq, not be a Go predeclared identifier (e.g. string, len) and be one Go accepts in a module path (not e.g. v2, aux)'
+    desc: 'task new-bc -- <name> [--events] → scaffold a bounded context (pkgs/, protos/, migration, one entry in each shared file), then gen, tidy, wire; a name must match scripts/bcs.jq, not be a Go predeclared identifier (e.g. string, len) and be one Go accepts in a module path (not e.g. v2, aux). Also refused, with the reason: names the generator can see would collide with the generated Go code or SQL (e.g. config, order), and names Go or protoc-gen-go treat specially (e.g. internal, reset)'
     preconditions:
       - sh: test -n "{{.CLI_ARGS}}"
-        msg: 'usage: task new-bc -- <name> [--events]   (name: ^[a-z][a-z0-9]*$, at most 30 characters, not a Go keyword or predeclared identifier (e.g. string, len), not kernel, platform or main, one Go accepts in a module path (not e.g. v2, aux))'
+        msg: 'usage: task new-bc -- <name> [--events]   (name: ^[a-z][a-z0-9]*$, at most 30 characters, not a Go keyword or predeclared identifier (e.g. string, len), not kernel, platform or main, one Go accepts in a module path (not e.g. v2, aux). Also refused, with the reason: names the generator can see would collide with the generated Go code or SQL (e.g. config, order), and names Go or protoc-gen-go treat specially (e.g. internal, reset))'
     cmds:
       # every check runs before the first write; a failure after that leaves the files it names, undo with `git restore .` and `git clean -fd pkgs/<name> protos/<name>`
       - go run ./tools/newbc --root {{shellQuote .ROOT_DIR}} {{.CLI_ARGS}}
