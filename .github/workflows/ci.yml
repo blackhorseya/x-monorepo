@@ -230,11 +230,28 @@ jobs:
     timeout-minutes: 10 # p90 58s, max 262s (last 11 days)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/setup
+      - id: setup
+        uses: ./.github/actions/setup
         with: { tools: "true" }   # kubeconform lives in ./bin
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with: { version: v4.3.0 }
-      - run: task helm-check
+      # The schemas kubeconform downloads (KUBECONFORM_CACHE below; it must exist, hence the mkdir): with all of them
+      # cached, task helm-check fetches none. Keyed on what decides which ones are asked for; Chart.yaml is left out, a
+      # version bump changes no resource kind. Same rule as every other cache: only setup's `write` saves.
+      - run: mkdir -p ~/.cache/kubeconform
+      - if: steps.setup.outputs.write == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/kubeconform
+          key: kubeconform-${{ runner.os }}-${{ hashFiles('Taskfile.yml', 'deployments/helm/x-monorepo/**', '!deployments/helm/x-monorepo/Chart.yaml') }}
+          restore-keys: kubeconform-${{ runner.os }}-
+      - if: steps.setup.outputs.write != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/kubeconform
+          key: kubeconform-${{ runner.os }}-${{ hashFiles('Taskfile.yml', 'deployments/helm/x-monorepo/**', '!deployments/helm/x-monorepo/Chart.yaml') }}
+          restore-keys: kubeconform-${{ runner.os }}-
+      - run: KUBECONFORM_CACHE="$HOME/.cache/kubeconform" task helm-check
       # The chart's templates / values changed: its version must be higher than the base's (#423). Pull requests only:
       # on main there is no base. The merge ref is checked out, so this is what the merge would bring.
       - name: the chart version rises with the chart
