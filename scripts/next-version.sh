@@ -24,10 +24,10 @@ if [ -z "$base" ]; then
   [ "$describe_rc" = 0 ] || { base=""; echo "next-version: git describe exited $describe_rc (no v* tag reachable from $head?)" >&2; }
 fi
 if [ -z "$base" ]; then
-  echo "next-version: no previous v* tag reachable from $head" >&2
+  echo "next-version: no v* tag to compare $head against" >&2
   exit 2
 fi
-tag=$(git describe --tags --abbrev=0 --match 'v*' "$base") || { echo "next-version: git describe failed for $base (not a v* tag or a commit after one)" >&2; exit 2; }
+tag=$(git describe --tags --abbrev=0 --match 'v*' "$base") || { echo "next-version: git describe failed for $base (git's error is above)" >&2; exit 2; }
 IFS=. read -r major minor patch <<<"${tag#v}"
 major=${major:-0}; minor=${minor:-0}; patch=${patch%%[-+]*}; patch=${patch:-0}
 

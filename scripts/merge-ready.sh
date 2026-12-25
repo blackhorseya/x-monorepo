@@ -62,7 +62,7 @@ elif [ "$conclusion" != success ]; then
   echo "  NOT READY: ci run $run concluded $conclusion"; notready=true
 fi
 if [ "$total" = 0 ]; then
-  echo "  NOT READY: the PR has no checks"; notready=true
+  echo "  NOT READY: gh pr checks listed no checks"; notready=true
 else
   echo "  checks $total checks: $bad failing, $pending pending"
   if [ "$bad" != 0 ] || [ "$pending" != 0 ]; then notready=true; fi
@@ -73,7 +73,7 @@ if $notready; then exit 1; fi
 log=$(gh run view "$run" --repo "$repo" --log) || exit $?
 merge=$(printf '%s\n' "$log" | sed -n "s|.*+\([0-9a-f]\{40\}\):refs/remotes/pull/$pr/merge.*|\1|p" | head -1) || exit $?
 if [ -z "$merge" ]; then
-  echo "  STALE: run $run did not check out refs/pull/$pr/merge — nothing proves which main it merged into"
+  echo "  STALE: the log of run $run shows no checkout of refs/pull/$pr/merge — nothing proves which main it merged into"
   fresh=false
 else
   parents=$(gh api "repos/$repo/commits/$merge" -q '.parents[].sha') || exit $?

@@ -40,11 +40,12 @@ if [ -z "$cfg" ]; then
     echo "cosign initialize failed (attempt $attempt/3): $err_last" >&2
     [ "$attempt" = 3 ] || sleep "${REKOR_CANARY_RETRY_DELAY:-5}"
   done
-  [ -n "$ok" ] || { echo "FAIL: cannot resolve the default signing config: cosign initialize (TUF) failed 3 times, nothing was checked. A network or sigstore outage, not a Rekor v2 finding; re-run."; exit 1; }
+  [ -n "$ok" ] || { echo "FAIL: cannot resolve the default signing config: cosign initialize (TUF) failed 3 times, nothing was checked, so this says nothing about Rekor v2. See the errors of the attempts above, then re-run."; exit 1; }
   found=$(find "$tuf" -path '*/targets/signing_config*.json' -type f) || exit $?
   _c41a=$(value_of -ok 1 grep -c . <<<"$found") || exit 1; [ "$_c41a" = 1 ] || {
     echo "FAIL: expected one signing_config*.json among cosign's TUF targets, found:"; echo "${found:-  (none)}"
-    echo "cosign's TUF layout or the signing config's file name changed; fix this script before trusting it ($issue)."; exit 1
+    echo "Possible causes: cosign could not fetch the signing config, or its TUF layout or the file's name changed ($issue). What cosign initialize printed tells them apart:"
+    printf '%s\n' "$err"; exit 1
   }
   cfg=$found
 fi

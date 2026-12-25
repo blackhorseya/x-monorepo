@@ -23,7 +23,7 @@ if [ -z "$base" ]; then
   [ "$describe_rc" = 0 ] || { base=""; echo "releasable: git describe exited $describe_rc (no v* tag reachable from $head?)" >&2; }
 fi
 if [ -z "$base" ]; then
-  echo "releasable: no previous v* tag reachable from $head" >&2
+  echo "releasable: no v* tag to compare $head against" >&2
   exit 2
 fi
 git diff --no-renames --name-only "$base" "$head" -- . \

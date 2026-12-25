@@ -331,7 +331,7 @@ jobs:
             ci_past_gate "$runs" && past_gate=1
           fi
           if [ -z "$past_gate" ]; then
-            echo "::warning::no ci.yml pull_request run of $branch got past approval, dispatching it instead"
+            echo "::warning::no ci.yml pull_request run of $branch was seen past approval, dispatching it instead"
             approve_failures=0   # the loop above writes one line per failed approve; no file = it never failed. Counted in bash: no wc whose failure could print as 0
             if [ -f "$RUNNER_TEMP/approve-errors.txt" ]; then
               while IFS= read -r _; do approve_failures=$((approve_failures + 1)); done < "$RUNNER_TEMP/approve-errors.txt"

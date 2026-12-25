@@ -75,11 +75,11 @@ COSIGN_PASSWORD= "${cmd[@]}" --key "$work/import-cosign.key" >/dev/null \
 rm -f "$sig"
 capture -2 out out_rc env COSIGN_PASSWORD= "${cmd[@]}" --key "$work/import-cosign.key" || exit 1
 if [ "$out_rc" != 0 ]; then
-  echo "FAIL: signing the same artifact again met an equivalent Rekor entry and cosign gave up (#195):"
+  echo "FAIL: signing the same artifact a second time failed (#195 is the equivalent-entry case). cosign's last two lines:"
   printf '%s\n' "$out" | sed -E 's/[0-9a-f]{40,}/<id>/g' | tail -n 2
   exit 1
 fi
 [ -s "$sig" ] || { echo "FAIL: the second signature wrote no bundle ($sig missing or empty)"; exit 1; }
 cosign verify-blob --key "$work/import-cosign.pub" --bundle "$sig" "$work/equiv.txt" \
-  || { echo "FAIL: the equivalent-entry bundle does not verify (signature or log inclusion)"; exit 1; }
+  || { echo "FAIL: cosign verify-blob failed on the second signature's bundle; see its output above"; exit 1; }
 echo "signing the same artifact twice reuses the existing Rekor entry and the bundle verifies"
