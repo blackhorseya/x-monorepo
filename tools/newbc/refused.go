@@ -24,7 +24,7 @@ window with
 // those tools and cannot be derived from the files the generator writes, so it is listed here.
 var special = map[string]string{
 	"documentation": "go/build ignores the files of a package named documentation",
-	"internal":      "Go restricts imports of an internal directory: neither the apps nor the layers of the BC could import its packages",
+	"internal":      "Go restricts imports of an internal directory: the apps cannot import pkgs/internal, nor the other layers domain/internal",
 	"vendor":        "Go reads a vendor path element as vendored code",
 	"testdata":      "./... skips a testdata directory, so the domain tests would silently not run",
 	"descriptor":    "protoc-gen-go renames a message field of this name, and the generated code no longer compiles",
