@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -279,6 +280,26 @@ func TestCollisionRuleFollowsTheTree(t *testing.T) {
 				t.Fatal("the refusal changed the tree")
 			}
 		})
+	}
+}
+
+// goFiles lists what go/build reads; a directory the plan has yet to create has nothing, and one that
+// cannot be read is an error.
+func TestGoFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"d/a.go", "d/a_test.go", "d/_b.go", "d/.c.go", "d/e.txt", "d/sub.go/f.go", "linked"} {
+		write(t, root, rel, nil)
+	}
+	if err := os.Symlink(filepath.Join(root, "linked"), filepath.Join(root, "d", "g.go")); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string][]string{"d": {"a.go", "a_test.go", "g.go"}, "absent": nil} {
+		if got, err := goFiles(filepath.Join(root, dir)); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v; want %q", dir, got, err, want)
+		}
+	}
+	if _, err := goFiles(filepath.Join(root, "linked")); err == nil {
+		t.Error("a file read as a directory: no error")
 	}
 }
 

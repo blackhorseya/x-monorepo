@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -50,12 +53,12 @@ func (p *Plan) checkCollisions(root string, d data) error {
 	}
 	// A package-level declaration may sit in a file the generator does not touch.
 	for _, rel := range slices.Sorted(maps.Keys(planned)) {
-		onDisk, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(path.Dir(rel)), "*.go"))
+		onDisk, err := goFiles(filepath.Join(root, filepath.FromSlash(path.Dir(rel))))
 		if err != nil {
 			return err
 		}
-		for _, abs := range onDisk {
-			other := path.Join(path.Dir(rel), filepath.Base(abs))
+		for _, name := range onDisk {
+			other := path.Join(path.Dir(rel), name)
 			if files[other] == nil {
 				if err := parse(other, nil); err != nil {
 					return err
@@ -73,7 +76,10 @@ func (p *Plan) checkCollisions(root string, d data) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
-			local := importName(spec, imp, root, d.Module, planned)
+			local, err := importName(spec, imp, root, d.Module, planned)
+			if err != nil {
+				return err
+			}
 			count[local]++
 			if imp == bcPkg || strings.HasPrefix(imp, bcPkg+"/") {
 				ours = append(ours, local)
@@ -97,19 +103,53 @@ func (p *Plan) checkCollisions(root string, d data) error {
 
 var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
 
+// goFiles lists the names of the files of dir that Go reads: *.go, not starting with "_" or ".". The
+// directory is read by its literal path, since a pattern would take a "[" in the checkout's path as syntax.
+// A file behind a build constraint counts: the answer must not change with the system the generator runs
+// on, and the refusal names the file. A directory that does not exist has none.
+func goFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		name := e.Name()
+		if path.Ext(name) != ".go" || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(dir, name)) // follows a symlink, as go/build does
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().IsRegular() {
+			names = append(names, name)
+		}
+	}
+
+	return names, nil
+}
+
 // importName is the name a file refers to an import by. Without an alias it is the package clause,
 // read from the plan or the disk for a package of this repository. For any other import it is guessed
 // from the path (the last element, past a major version, a "go" directory and a go- or -go affix): a
-// wrong guess lets a colliding name through.
-func importName(spec *ast.ImportSpec, imp, root, module string, planned map[string][]byte) string {
+// wrong guess lets a colliding name through, or refuses the name that was guessed.
+func importName(spec *ast.ImportSpec, imp, root, module string, planned map[string][]byte) (string, error) {
 	if spec.Name != nil {
-		return spec.Name.Name
+		return spec.Name.Name, nil
 	}
 	if dir, ok := strings.CutPrefix(imp, module+"/"); ok {
-		sources := map[string]any{}                                                      // file → its planned content, nil to read the disk
-		onDisk, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*.go")) // the pattern is well formed
-		for _, abs := range onDisk {
-			sources[abs] = nil
+		sources := map[string]any{} // file → its planned content, nil to read the disk
+		abs := filepath.Join(root, filepath.FromSlash(dir))
+		onDisk, err := goFiles(abs)
+		if err != nil {
+			return "", err
+		}
+		for _, name := range onDisk {
+			sources[filepath.Join(abs, name)] = nil
 		}
 		for rel, src := range planned {
 			if path.Dir(rel) == dir {
@@ -120,9 +160,12 @@ func importName(spec *ast.ImportSpec, imp, root, module string, planned map[stri
 			if strings.HasSuffix(file, "_test.go") {
 				continue
 			}
-			if f, err := parser.ParseFile(token.NewFileSet(), file, sources[file], parser.PackageClauseOnly); err == nil {
-				return f.Name.Name
+			f, err := parser.ParseFile(token.NewFileSet(), file, sources[file], parser.PackageClauseOnly)
+			if err != nil {
+				return "", fmt.Errorf("parse %s: %w", file, err)
 			}
+
+			return f.Name.Name, nil
 		}
 	}
 	name := path.Base(imp)
@@ -131,7 +174,7 @@ func importName(spec *ast.ImportSpec, imp, root, module string, planned map[stri
 		name = path.Base(imp)
 	}
 
-	return strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go")
+	return strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go"), nil
 }
 
 // shadowedIn names a top-level function of f whose body selects from a variable called name, where
