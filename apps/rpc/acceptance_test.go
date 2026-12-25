@@ -46,7 +46,7 @@ const repoRoot = "../.."
 // The runner calls each Register once per scenario, and fails when this list and go.work's BCs differ (checkRegistered).
 // `task new-bc` adds a line at the anchor. A Register never adds an After hook: what a step starts goes to env.Defer,
 // which the runner's one After hook closes before it drops the database.
-var registrations = []registration{
+var registrations = []bcRegistration{
 	// new-bc:acceptance
 }
 

@@ -20,7 +20,7 @@ import (
 // Child processes of the acceptance harness: apps/migrate (builds the template database) and
 // apps/worker (started per scenario). One helper, waitChild, decides when a child is over.
 
-// Budgets for the children. A child never gets more than what is left of the test (see budget).
+// Budgets for the children. A child never gets more than what is left of the test (see childBudget).
 const (
 	buildBudget  = 2 * time.Minute  // go build of one app
 	migrateLimit = 1 * time.Minute  // migrate up
@@ -28,10 +28,10 @@ const (
 	stopLimit    = 15 * time.Second // from SIGTERM to exit
 )
 
-// budget is the time a child may take: max, and never more than half of what the test has left,
+// childBudget is the time a child may take: max, and never more than half of what the test has left,
 // so the steps after it still fit before go test's own -timeout. A stuck child must fail the test
 // with its step named, not hang until the binary is killed.
-func budget(t *testing.T, limit time.Duration) time.Duration {
+func childBudget(t *testing.T, limit time.Duration) time.Duration {
 	t.Helper()
 	if d, ok := t.Deadline(); ok {
 		return min(limit, time.Until(d)/2)
@@ -159,7 +159,7 @@ func childEnv(extra ...string) []string {
 func buildApp(t *testing.T, dir, app string) string {
 	t.Helper()
 	bin := filepath.Join(dir, app)
-	runStep(t, "build apps/"+app, budget(t, buildBudget), "", childEnv(),
+	runStep(t, "build apps/"+app, childBudget(t, buildBudget), "", childEnv(),
 		"go", "build", "-o", bin, "github.com/blackhorseya/x-monorepo/apps/"+app)
 	return bin
 }
@@ -179,12 +179,12 @@ const (
 )
 
 // workerLimits are how long a worker may take to say it started and to stop. They are fixed when the test starts
-// (budget needs the test's deadline), so the runner's hooks, which have no *testing.T, can use them.
+// (childBudget needs the test's deadline), so the runner's hooks, which have no *testing.T, can use them.
 type workerLimits struct{ ready, stop time.Duration }
 
 func limitsFor(t *testing.T) workerLimits {
 	t.Helper()
-	return workerLimits{ready: budget(t, readyLimit), stop: budget(t, stopLimit)}
+	return workerLimits{ready: childBudget(t, readyLimit), stop: childBudget(t, stopLimit)}
 }
 
 // launchWorker starts the worker binary against databaseURL and waits for its "worker started" line, or for the
@@ -274,7 +274,7 @@ func (w *worker) shutdown(limit time.Duration) error {
 // stop is shutdown for a test.
 func (w *worker) stop(t *testing.T) {
 	t.Helper()
-	if err := w.shutdown(budget(t, stopLimit)); err != nil {
+	if err := w.shutdown(childBudget(t, stopLimit)); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -112,12 +112,12 @@ func newTemplate(t *testing.T) *template {
 	c := context.Background()
 
 	// Cleanups run last in, first out: what is registered after the connection runs while it is still open.
-	if _, err := tpl.conn.Exec(c, "CREATE DATABASE "+quote(tpl.name)); err != nil {
+	if _, err := tpl.conn.Exec(c, "CREATE DATABASE "+quoteIdent(tpl.name)); err != nil {
 		t.Fatalf("acceptance: create template database (the role needs CREATEDB when TEST_DATABASE_URL is used): %v", acceptance.DBFailure(c, "CREATE DATABASE", err))
 	}
 	t.Cleanup(func() {
 		tpl.dropRemaining()
-		if _, err := tpl.conn.Exec(c, "DROP DATABASE "+quote(tpl.name)+" WITH (FORCE)"); err != nil {
+		if _, err := tpl.conn.Exec(c, "DROP DATABASE "+quoteIdent(tpl.name)+" WITH (FORCE)"); err != nil {
 			t.Errorf("acceptance: drop template database %s: %v", tpl.name, acceptance.DBFailure(c, "DROP DATABASE", err))
 		}
 	})
@@ -131,11 +131,11 @@ func newTemplate(t *testing.T) *template {
 	// apps/migrate holds the list of every BC's migrations and does not export it, so build and run it
 	// (apps/worker's TestRun_SIGTERM does the same).
 	bin := buildApp(t, t.TempDir(), "migrate")
-	runStep(t, "migrate up", budget(t, migrateLimit), "", childEnv("APP_POSTGRES_URL="+tplURL, "APP_LOG_LEVEL=error"), bin, "up")
+	runStep(t, "migrate up", childBudget(t, migrateLimit), "", childEnv("APP_POSTGRES_URL="+tplURL, "APP_LOG_LEVEL=error"), bin, "up")
 
 	// CREATE DATABASE ... TEMPLATE fails while any session is connected to the template. Nothing connects to it
 	// from here on, and the migrate process is gone; assert that instead of hoping.
-	if _, err := tpl.conn.Exec(c, "ALTER DATABASE "+quote(tpl.name)+" WITH ALLOW_CONNECTIONS false"); err != nil {
+	if _, err := tpl.conn.Exec(c, "ALTER DATABASE "+quoteIdent(tpl.name)+" WITH ALLOW_CONNECTIONS false"); err != nil {
 		t.Fatalf("acceptance: lock template database: %v", acceptance.DBFailure(c, "ALTER DATABASE", err))
 	}
 	if who, err := tpl.sessions(c, tpl.name); err != nil || who != "" {
@@ -144,7 +144,7 @@ func newTemplate(t *testing.T) *template {
 	return tpl
 }
 
-func quote(ident string) string { return pgx.Identifier{ident}.Sanitize() }
+func quoteIdent(ident string) string { return pgx.Identifier{ident}.Sanitize() }
 
 // urlFor is the base URL pointing at database db, checked to reach it as far as pgx can tell offline.
 // checkIdentity then asks the server.
@@ -183,7 +183,7 @@ func (x *template) make() string {
 	if err != nil {
 		x.t.Fatalf("acceptance: %v", err)
 	}
-	q := "CREATE DATABASE " + quote(name) + " TEMPLATE " + quote(x.name)
+	q := "CREATE DATABASE " + quoteIdent(name) + " TEMPLATE " + quoteIdent(x.name)
 	if _, err := x.conn.Exec(context.Background(), q); err != nil {
 		x.t.Fatalf("acceptance: create database %s: %v", name, acceptance.DBFailure(context.Background(), "CREATE DATABASE", err))
 	}
@@ -243,7 +243,7 @@ func (x *template) drop(c context.Context, dbURL string) error {
 	if err != nil {
 		return fmt.Errorf("drop scenario database %s (something was not closed first): %w", name, err)
 	}
-	if _, err := x.conn.Exec(c, "DROP DATABASE "+quote(name)); err != nil {
+	if _, err := x.conn.Exec(c, "DROP DATABASE "+quoteIdent(name)); err != nil {
 		return fmt.Errorf("drop scenario database %s: %w", name, acceptance.DBFailure(c, "DROP DATABASE", err))
 	}
 	x.mu.Lock()
@@ -262,7 +262,7 @@ func (x *template) dropRemaining() {
 	}
 	x.mu.Unlock()
 	for _, n := range names {
-		if _, err := x.conn.Exec(context.Background(), "DROP DATABASE "+quote(n)+" WITH (FORCE)"); err != nil {
+		if _, err := x.conn.Exec(context.Background(), "DROP DATABASE "+quoteIdent(n)+" WITH (FORCE)"); err != nil {
 			x.t.Errorf("acceptance: drop leftover database %s: %v", n, acceptance.DBFailure(context.Background(), "DROP DATABASE", err))
 		}
 	}

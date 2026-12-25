@@ -16,9 +16,9 @@ import (
 	"github.com/blackhorseya/x-monorepo/pkgs/platform/acceptance"
 )
 
-// registration is one bounded context's acceptance: its name and the steps that register its features. Its
+// bcRegistration is one bounded context's acceptance: its name and the steps that register its features. Its
 // features are pkgs/<bc>/acceptance/features/*.feature.
-type registration struct {
+type bcRegistration struct {
 	bc       string
 	register acceptance.Register
 }
@@ -58,7 +58,7 @@ func bcsFromWork(root string) ([]string, error) {
 // checkRegistered requires the BCs go.work lists and the registrations to be the same set, each BC registered once,
 // and every BC to hold at least one scenario (scenarios: BC → how many its features hold). A BC added without its
 // acceptance, or an acceptance for a BC that is gone, fails the run instead of being skipped. With no BC, nothing is checked.
-func checkRegistered(bcs []string, regs []registration, scenarios map[string]int) error {
+func checkRegistered(bcs []string, regs []bcRegistration, scenarios map[string]int) error {
 	var errs []error
 	seen := map[string]int{}
 	for _, r := range regs {
