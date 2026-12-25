@@ -61,7 +61,7 @@ path=$shim:$scratch/bin:$rest
 if [ "$1" != kind ] && [ -e "$kc" ]; then
   # kind's stderr is shown only on failure: a successful call can print provider notices
   "$scratch/bin/kind" get kubeconfig --name "$kc_name" > "$scratch/want.yaml" 2> "$scratch/kind.err" \
-    || { cat "$scratch/kind.err" >&2; echo "run.sh: refusing to run: kind gave no kubeconfig for cluster '$kc_name' (the kubeconfig $kc is named after it)" >&2; exit 1; }
+    || { cat "$scratch/kind.err" >&2; echo "run.sh: refusing to run: kind get kubeconfig failed for cluster '$kc_name' (the kubeconfig $kc is named after it)" >&2; exit 1; }
   have=$("$scratch/bin/kubectl" config view --kubeconfig "$kc" -o 'jsonpath={.clusters[*].cluster.server} {.contexts[*].name}') \
     || { echo "run.sh: refusing to run: cannot read $kc" >&2; exit 1; }
   want=$("$scratch/bin/kubectl" config view --kubeconfig "$scratch/want.yaml" -o 'jsonpath={.clusters[*].cluster.server} {.contexts[*].name}') \

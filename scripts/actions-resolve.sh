@@ -32,7 +32,7 @@ while IFS= read -r use; do
     || { [[ $ref =~ ^[0-9a-f]{40}$ ]] && resolves "repos/$repo/git/commits/$ref"; }; then
     echo "ok    $use"
   else
-    echo "UNRESOLVED $use (could not resolve $ref in $repo as a tag, branch or commit)"; fail=1
+    echo "UNRESOLVED $use (every lookup of $ref in $repo failed)"; fail=1
     printf '%s' "$errs"
   fi
 done <<<"$uses"
