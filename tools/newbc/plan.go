@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -117,6 +118,11 @@ func checkName(name string) error {
 	}
 	if token.IsKeyword(name) {
 		return fmt.Errorf("name %q is a Go keyword and cannot be a package name", name)
+	}
+	// The universe scope is the compiler's own list. The whole of it is refused, including the names
+	// whose generated code happens to compile: that depends on what each template writes.
+	if types.Universe.Lookup(name) != nil {
+		return fmt.Errorf("name %q is a Go predeclared identifier: the package name would hide it in the generated code", name)
 	}
 	if name == "" || len(name) > maxNameLen {
 		return fmt.Errorf("name %q must be 1 to %d characters: it is a Postgres schema name", name, maxNameLen)
