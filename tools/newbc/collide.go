@@ -76,13 +76,15 @@ func (p *Plan) checkCollisions(root string, d data) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", rel, err)
 			}
-			local, err := importName(spec, imp, root, d.Module, planned)
+			locals, err := importNames(spec, imp, root, d.Module, planned)
 			if err != nil {
 				return err
 			}
-			count[local]++
-			if imp == bcPkg || strings.HasPrefix(imp, bcPkg+"/") {
-				ours = append(ours, local)
+			for _, local := range locals {
+				count[local]++
+				if imp == bcPkg || strings.HasPrefix(imp, bcPkg+"/") {
+					ours = append(ours, local)
+				}
 			}
 		}
 		for _, local := range ours {
@@ -133,20 +135,22 @@ func goFiles(dir string) ([]string, error) {
 	return names, nil
 }
 
-// importName is the name a file refers to an import by. Without an alias it is the package clause,
-// read from the plan or the disk for a package of this repository. For any other import it is guessed
-// from the path (the last element, past a major version, a "go" directory and a go- or -go affix): a
-// wrong guess lets a colliding name through, or refuses the name that was guessed.
-func importName(spec *ast.ImportSpec, imp, root, module string, planned map[string][]byte) (string, error) {
+// importNames are the names a file may refer to an import by. An alias is the only one. Without it, for a
+// package of this repository, they are the package clauses of its non-test files, read from the plan or
+// the disk: all of them, since a file behind a build constraint may declare another package (a program run
+// by hand, say) and the answer must not depend on which file sorts first. For any other import the name is
+// guessed from the path (the last element, past a major version, a "go" directory and a go- or -go affix):
+// a wrong guess lets a colliding name through, or refuses the name that was guessed.
+func importNames(spec *ast.ImportSpec, imp, root, module string, planned map[string][]byte) ([]string, error) {
 	if spec.Name != nil {
-		return spec.Name.Name, nil
+		return []string{spec.Name.Name}, nil
 	}
 	if dir, ok := strings.CutPrefix(imp, module+"/"); ok {
 		sources := map[string]any{} // file → its planned content, nil to read the disk
 		abs := filepath.Join(root, filepath.FromSlash(dir))
 		onDisk, err := goFiles(abs)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		for _, name := range onDisk {
 			sources[filepath.Join(abs, name)] = nil
@@ -156,16 +160,19 @@ func importName(spec *ast.ImportSpec, imp, root, module string, planned map[stri
 				sources[filepath.Join(root, filepath.FromSlash(rel))] = src
 			}
 		}
+		names := map[string]bool{}
 		for _, file := range slices.Sorted(maps.Keys(sources)) {
 			if strings.HasSuffix(file, "_test.go") {
 				continue
 			}
 			f, err := parser.ParseFile(token.NewFileSet(), file, sources[file], parser.PackageClauseOnly)
 			if err != nil {
-				return "", fmt.Errorf("parse %s: %w", file, err)
+				return nil, fmt.Errorf("parse %s: %w", file, err)
 			}
-
-			return f.Name.Name, nil
+			names[f.Name.Name] = true
+		}
+		if len(names) > 0 {
+			return slices.Sorted(maps.Keys(names)), nil
 		}
 	}
 	name := path.Base(imp)
@@ -174,7 +181,7 @@ func importName(spec *ast.ImportSpec, imp, root, module string, planned map[stri
 		name = path.Base(imp)
 	}
 
-	return strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go"), nil
+	return []string{strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go")}, nil
 }
 
 // shadowedIn names a top-level function of f whose body selects from a variable called name, where
