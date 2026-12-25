@@ -106,12 +106,23 @@ func Generate(o Options) (*Plan, error) {
 	if err := p.editShared(o, d, work); err != nil {
 		return nil, err
 	}
+	// The collision checks come last: checkCollisions reads the files as they would be written.
+	if err := checkSQL(o.Name); err != nil {
+		return nil, err
+	}
+	if err := checkSpecial(o.Name); err != nil {
+		return nil, err
+	}
+	if err := p.checkCollisions(o.Root, d); err != nil {
+		return nil, err
+	}
 
 	return p, nil
 }
 
-// checkName is the part of the name rule that scripts/bcs.jq does not state. The rest (the
-// ^[a-z][a-z0-9]*$ allowlist) is bcs.jq's, run on the new go.work in editShared: one rule, one place.
+// checkName is the part of the name rule checked on the name alone, before anything renders. The
+// ^[a-z][a-z0-9]*$ allowlist is scripts/bcs.jq's, run on the new go.work: one rule, one place. What depends
+// on SQL, the Go tools or the files to be written is in refused.go and collide.go.
 func checkName(name string) error {
 	if why, ok := reserved[name]; ok {
 		return fmt.Errorf("name %q is reserved: %s", name, why)
@@ -222,7 +233,7 @@ func (p *Plan) render(d data) error {
 				}
 			}
 			if _, dup := p.New[rel]; dup {
-				return fmt.Errorf("templates write %s twice", rel)
+				return fmt.Errorf("name %q collides with a generated file: the templates would write %s twice", d.Name, rel)
 			}
 			p.New[rel] = content
 			p.order = append(p.order, rel)

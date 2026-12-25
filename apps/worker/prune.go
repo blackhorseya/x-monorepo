@@ -93,7 +93,7 @@ func prune(c context.Context, db *gorm.DB, bcs []string, opts eventbus.PruneOpti
 		}
 		for _, res := range results {
 			total += res.Rows
-			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\n", res.Table, res.Rows, note(res, opts))
+			_, _ = fmt.Fprintf(w, "%s\t%d\t%s\n", res.Table, res.Rows, pruneNote(res, opts))
 		}
 	}
 	if err := w.Flush(); err != nil {
@@ -104,10 +104,10 @@ func prune(c context.Context, db *gorm.DB, bcs []string, opts eventbus.PruneOpti
 	return nil
 }
 
-// note is the NOTE column of one table: why it was skipped, which
+// pruneNote is the NOTE column of one table: why it was skipped, which
 // groups were forgotten, which hold prunable rows back (oldest unread past
 // --older-than) and which are merely behind.
-func note(res eventbus.PruneResult, opts eventbus.PruneOptions) string {
+func pruneNote(res eventbus.PruneResult, opts eventbus.PruneOptions) string {
 	var parts []string
 	if len(res.Forgotten) > 0 {
 		verb := "forgot"

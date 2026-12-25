@@ -17,17 +17,17 @@ func noop(*godog.ScenarioContext, *acceptance.Env) {}
 // A BC with no registration, a registration with no BC, a BC without a scenario, or a BC registered twice fails the run, and
 // the message names the BC. No BC at all is the template and passes (only the platform's own features run).
 func TestCheckRegistered(t *testing.T) {
-	reg := func(names ...string) []registration {
-		var rs []registration
+	reg := func(names ...string) []bcRegistration {
+		var rs []bcRegistration
 		for _, n := range names {
-			rs = append(rs, registration{bc: n, register: noop})
+			rs = append(rs, bcRegistration{bc: n, register: noop})
 		}
 		return rs
 	}
 	for _, tc := range []struct {
 		name      string
 		bcs       []string
-		regs      []registration
+		regs      []bcRegistration
 		scenarios map[string]int
 		want      string // "" = ok
 	}{

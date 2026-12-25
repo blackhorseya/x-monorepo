@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,6 +100,24 @@ func gen(root string, args ...string) (code int, stderr string) {
 // The product contract: a refused request changes nothing, not one byte and not one new file.
 func TestRefusalChangesNothing(t *testing.T) {
 	longName := strings.Repeat("a", maxNameLen+1)
+	// handWrite replaces old, once, in a shared file: code somebody added to apps/ by hand.
+	handWrite := func(rel, old, new string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			src := read(t, root, rel)
+			if strings.Count(src, old) != 1 {
+				t.Fatalf("%s does not hold %q once", rel, old)
+			}
+			write(t, root, rel, []byte(strings.Replace(src, old, new, 1)))
+		}
+	}
+	// toolFile puts, beside a package apps/rpc imports, a program run by hand: package main, behind a
+	// build constraint.
+	toolFile := func(file string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			write(t, root, "pkgs/platform/config/config.go", []byte("package config\n"))
+			write(t, root, "pkgs/platform/config/"+file, []byte("//go:build ignore\n\npackage main\n"))
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -125,6 +145,33 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"module path com1", []string{"com1"}, nil, `name "com1" cannot be a Go module path element: "com1" disallowed as path element component on Windows`},
 		{"module path aux", []string{"aux"}, nil, `name "aux" cannot be a Go module path element: "aux" disallowed as path element component on Windows`},
 		{"existing BC", []string{"legacy"}, nil, "already exists"},
+		{"collides: two imports", []string{"config"}, nil, `name "config" collides with an import in apps/rpc/app.go`},
+		{"collides: a tool file sorting before the package", []string{"config"}, toolFile("aaa_generate.go"), `name "config" collides with an import in apps/rpc/app.go`},
+		{"collides: a tool file sorting after the package", []string{"config"}, toolFile("zzz_generate.go"), `name "config" collides with an import in apps/rpc/app.go`},
+		{"collides: a parameter declared twice", []string{"ledger"},
+			handWrite("apps/rpc/app.go", "// new-bc:mount-param\n", "ledger int,\n// new-bc:mount-param\n"),
+			`name "ledger" collides with a declaration in apps/rpc/app.go`},
+		{"collides: a variable of a function literal", []string{"ledger", "--events"},
+			handWrite("apps/worker/consumers.go", "func NewConsumers(\n", "var NewConsumers = func(\nledger int,\n"),
+			`name "ledger" collides with a variable in apps/worker/consumers.go`},
+		{"toolchain: init", []string{"init"}, nil, `name "init" cannot be a bounded context`},
+		{"collides: standard library import", []string{"context", "--events"}, nil, `name "context" collides with an import in apps/rpc/app.go`},
+		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/`},
+		{"SQL reserved word", []string{"order"}, nil, `name "order" is a reserved word in PostgreSQL`},
+		{"SQL reserved word, events", []string{"user", "--events"}, nil, `name "user" is a reserved word in PostgreSQL`},
+		{"collides: a declaration", []string{"ledger"}, func(t *testing.T, root string) {
+			write(t, root, "apps/rpc/helper_test.go", []byte("package main\n\nfunc ledger() {}\n"))
+		}, `name "ledger" collides with a declaration in apps/rpc/helper_test.go`},
+		{"toolchain: documentation", []string{"documentation"}, nil, `name "documentation" cannot be a bounded context`},
+		{"toolchain: internal", []string{"internal"}, nil, `name "internal" cannot be a bounded context`},
+		{"toolchain: vendor", []string{"vendor", "--events"}, nil, `name "vendor" cannot be a bounded context`},
+		{"toolchain: testdata", []string{"testdata"}, nil, `name "testdata" cannot be a bounded context`},
+		{"protoc-gen-go: descriptor", []string{"descriptor"}, nil, `name "descriptor" cannot be a bounded context`},
+		{"protoc-gen-go: marshal", []string{"marshal"}, nil, `name "marshal" cannot be a bounded context`},
+		{"protoc-gen-go: reset", []string{"reset"}, nil, `name "reset" cannot be a bounded context`},
+		{"protoc-gen-go: unmarshal", []string{"unmarshal"}, nil, `name "unmarshal" cannot be a bounded context`},
+		{"two templates, one file", []string{"errors"}, nil, `name "errors" collides with a generated file`},
+		{"two templates, one file, events", []string{"events", "--events"}, nil, `name "events" collides with a generated file`},
 		{"missing anchor", []string{"alpha"}, func(t *testing.T, root string) {
 			write(t, root, "buf.gen.yaml", []byte(strings.ReplaceAll(read(t, root, "buf.gen.yaml"), "# new-bc:go-package", "# gone")))
 		}, "not found"},
@@ -188,6 +235,8 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 		{"ipv4", "Ipv4"},
 		{"com10", "Com10"},
 		{"lens", "Lens"},
+		{"ordering", "Ordering"},
+		{"payment", "Payment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := repoCopy(t)
@@ -201,6 +250,84 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it. Files Go
+// ignores by name do not count, files behind a build constraint do, and the checkout's path is taken
+// literally.
+func TestCollisionRuleFollowsTheTree(t *testing.T) {
+	declare := func(file, header string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			write(t, root, "apps/rpc/"+file, []byte(header+"package main\n\nfunc ledger() {}\n"))
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		checkout string // the name of the checkout directory, if it matters
+		take     func(t *testing.T, root string)
+		want     string // empty: accepted
+	}{
+		{name: "free"},
+		{name: "taken by an import", take: func(t *testing.T, root string) {
+			s := read(t, root, "apps/rpc/app.go")
+			write(t, root, "apps/rpc/app.go", []byte(strings.Replace(s, "import (\n", "import (\n\tledger \"strings\"\n", 1)))
+		}, want: `name "ledger" collides with an import in apps/rpc/app.go`},
+		{name: "brackets in the checkout path, name taken", checkout: "repo[x]", take: declare("helper.go", ""),
+			want: `name "ledger" collides with a declaration in apps/rpc/helper.go`},
+		{name: "unclosed bracket in the checkout path, name free", checkout: "repo["},
+		{name: "declared in a file Go ignores for its _", take: declare("_local.go", "")},
+		{name: "declared in a file Go ignores for its dot", take: declare(".local.go", "")},
+		{name: "declared behind a build constraint", take: declare("helper.go", "//go:build ignore\n\n"),
+			want: `name "ledger" collides with a declaration in apps/rpc/helper.go`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := repoCopy(t)
+			if tc.checkout != "" {
+				moved := filepath.Join(t.TempDir(), tc.checkout)
+				if err := os.Rename(root, moved); err != nil {
+					t.Fatal(err)
+				}
+				root = moved
+			}
+			if tc.take != nil {
+				tc.take(t, root)
+			}
+			before := snapshot(t, root)
+			code, stderr := gen(root, "ledger")
+			if tc.want == "" {
+				if code != 0 {
+					t.Fatalf("exit %d, want 0 (stderr: %s)", code, stderr)
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("exit %d, want 1 and %q (stderr: %s)", code, tc.want, stderr)
+			}
+			if !maps.Equal(before, snapshot(t, root)) {
+				t.Fatal("the refusal changed the tree")
+			}
+		})
+	}
+}
+
+// goFiles leaves out names starting with _ or . and files not ending in .go, lists a symlink to a regular
+// file, returns nothing for a directory that does not exist, and errors on one that cannot be read.
+func TestGoFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"d/a.go", "d/a_test.go", "d/_b.go", "d/.c.go", "d/e.txt", "d/sub.go/f.go", "linked"} {
+		write(t, root, rel, nil)
+	}
+	if err := os.Symlink(filepath.Join(root, "linked"), filepath.Join(root, "d", "g.go")); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string][]string{"d": {"a.go", "a_test.go", "g.go"}, "absent": nil} {
+		if got, err := goFiles(filepath.Join(root, dir)); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v; want %q", dir, got, err, want)
+		}
+	}
+	if _, err := goFiles(filepath.Join(root, "linked")); err == nil {
+		t.Error("a file read as a directory: no error")
 	}
 }
 

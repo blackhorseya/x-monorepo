@@ -23,6 +23,7 @@ task new-bc -- <name> --events   # 有 event：outbox、同 BC 的 consumer、in
 - 不是 Go 內建（predeclared）識別字（`types.Universe` 裡的名稱，例如 `string`、`len`、`true`、`nil`、`any`）：BC 的 package 名會遮住內建識別字，沒取別名就 import 它的檔案（產生的程式就是這樣）用不到那個內建
 - 不能是 Go module path 不接受的名稱（例如 `v2`、`aux`）：`pkgs/<name>` 要能當 module
 - `pkgs/<name>` 或 `protos/<name>` 已存在 → 拒絕
+- 產生器查得出會跟產出的 Go 程式或 SQL 撞名（例如 `config`、`order`），或 Go 工具鏈／protoc-gen-go 另有處理（例如 `internal`、`reset`）的名稱 → 拒絕，錯誤訊息會說原因
 
 ## 產生器做什麼
 - 新檔：`protos/<name>/v1/*`、`pkgs/<name>/**`（一個 aggregate，Create 與 Get；memory 與 postgres repository；`arch_test.go`、`pgtest_cleanup_test.go`〔`pkgs/platform/archtest` 要求每個 module 都有〕；use case 與 domain 的測試）、`0001_<name>` migration。proto 已帶授權宣告：Create 要 `<name>.admin`（`provider.go` 的 `PermissionAdmin`，登記在 `RPC.Permissions`），Get 要種類 `user`（`auth.mode` 不是 `off` 時才檢查）；改成真正的領域時一起改。
