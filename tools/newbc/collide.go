@@ -1,0 +1,162 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// checkCollisions refuses a BC name that would not compile because a package the plan imports for the
+// new BC (its own package, domain/<name>, <name>pg …) goes by a name that is taken where it is
+// imported: by another import of the file, by a package-level declaration of the package, or by a
+// variable of a function that also selects from that name. It reads the planned files, so what it
+// refuses follows the templates and apps/. It does not type-check.
+func (p *Plan) checkCollisions(root string, d data) error {
+	bcPkg := d.Module + "/pkgs/" + d.Name
+	planned := map[string][]byte{}
+	for _, m := range []map[string][]byte{p.New, p.Edit} {
+		for rel, src := range m {
+			if strings.HasSuffix(rel, ".go") {
+				planned[rel] = src
+			}
+		}
+	}
+	files := map[string]*ast.File{}
+	declared := map[string]string{} // directory, package and identifier → the file that declares it
+	parse := func(rel string, src any) error {
+		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(rel)), src, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", rel, err)
+		}
+		files[rel] = f
+		for id := range f.Scope.Objects { // the package-level declarations: methods are not among them
+			declared[path.Dir(rel)+" "+f.Name.Name+" "+id] = rel
+		}
+
+		return nil
+	}
+	for _, rel := range slices.Sorted(maps.Keys(planned)) {
+		if err := parse(rel, planned[rel]); err != nil {
+			return err
+		}
+	}
+	// A package-level declaration may sit in a file the generator does not touch.
+	for _, rel := range slices.Sorted(maps.Keys(planned)) {
+		onDisk, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(path.Dir(rel)), "*.go"))
+		if err != nil {
+			return err
+		}
+		for _, abs := range onDisk {
+			other := path.Join(path.Dir(rel), filepath.Base(abs))
+			if files[other] == nil {
+				if err := parse(other, nil); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	for _, rel := range slices.Sorted(maps.Keys(planned)) {
+		f := files[rel]
+		count := map[string]int{}
+		var ours []string // the local names of this BC's packages in f
+		for _, spec := range f.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			local := importName(spec, imp, root, d.Module, planned)
+			count[local]++
+			if imp == bcPkg || strings.HasPrefix(imp, bcPkg+"/") {
+				ours = append(ours, local)
+			}
+		}
+		for _, local := range ours {
+			if count[local] > 1 {
+				return fmt.Errorf("name %q collides with an import in %s: two imports there would be named %s", d.Name, rel, local)
+			}
+			if at, ok := declared[path.Dir(rel)+" "+f.Name.Name+" "+local]; ok {
+				return fmt.Errorf("name %q collides with a declaration in %s: %s imports a package as %s into the same package", d.Name, at, rel, local)
+			}
+			if fn := shadowedIn(f, local); fn != "" {
+				return fmt.Errorf("name %q collides with a variable in %s: %s has a variable named %s and selects from it", d.Name, rel, fn, local)
+			}
+		}
+	}
+
+	return nil
+}
+
+var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
+
+// importName is the name a file refers to an import by. Without an alias it is the package clause,
+// read from the plan or the disk for a package of this repository. For any other import it is guessed
+// from the path (the last element, past a major version, a "go" directory and a go- or -go affix): a
+// wrong guess lets a colliding name through.
+func importName(spec *ast.ImportSpec, imp, root, module string, planned map[string][]byte) string {
+	if spec.Name != nil {
+		return spec.Name.Name
+	}
+	if dir, ok := strings.CutPrefix(imp, module+"/"); ok {
+		sources := map[string]any{}                                                      // file → its planned content, nil to read the disk
+		onDisk, _ := filepath.Glob(filepath.Join(root, filepath.FromSlash(dir), "*.go")) // the pattern is well formed
+		for _, abs := range onDisk {
+			sources[abs] = nil
+		}
+		for rel, src := range planned {
+			if path.Dir(rel) == dir {
+				sources[filepath.Join(root, filepath.FromSlash(rel))] = src
+			}
+		}
+		for _, file := range slices.Sorted(maps.Keys(sources)) {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			if f, err := parser.ParseFile(token.NewFileSet(), file, sources[file], parser.PackageClauseOnly); err == nil {
+				return f.Name.Name
+			}
+		}
+	}
+	name := path.Base(imp)
+	for majorVersion.MatchString(name) || name == "go" {
+		imp = path.Dir(imp)
+		name = path.Base(imp)
+	}
+
+	return strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go")
+}
+
+// shadowedIn names a top-level function of f whose body selects from a variable called name, where
+// the import of that name can no longer be reached. The signature is not looked at: a parameter's scope
+// starts at the body.
+func shadowedIn(f *ast.File, name string) string {
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		found := false
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok {
+				id, ok := sel.X.(*ast.Ident)
+				// the parser resolves an identifier to the declaration in its scope; an import has none
+				found = found || ok && id.Name == name && id.Obj != nil
+			}
+
+			return !found
+		})
+		if found {
+			return fn.Name.Name
+		}
+	}
+
+	return ""
+}

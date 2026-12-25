@@ -106,6 +106,13 @@ func Generate(o Options) (*Plan, error) {
 	if err := p.editShared(o, d, work); err != nil {
 		return nil, err
 	}
+	// The collision checks come last: the second reads the files as they would be written.
+	if err := checkSQL(o.Name); err != nil {
+		return nil, err
+	}
+	if err := p.checkCollisions(o.Root, d); err != nil {
+		return nil, err
+	}
 
 	return p, nil
 }
@@ -222,7 +229,7 @@ func (p *Plan) render(d data) error {
 				}
 			}
 			if _, dup := p.New[rel]; dup {
-				return fmt.Errorf("templates write %s twice", rel)
+				return fmt.Errorf("name %q collides with a generated file: the templates would write %s twice", d.Name, rel)
 			}
 			p.New[rel] = content
 			p.order = append(p.order, rel)

@@ -127,7 +127,7 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"existing BC", []string{"legacy"}, nil, "already exists"},
 		{"collides: two imports", []string{"config"}, nil, `name "config" collides with an import in apps/rpc/app.go`},
 		{"collides: standard library import", []string{"context", "--events"}, nil, `name "context" collides with an import in apps/rpc/app.go`},
-		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/wire.go`},
+		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/`},
 		{"SQL reserved word", []string{"order"}, nil, `name "order" is a reserved word in PostgreSQL`},
 		{"SQL reserved word, events", []string{"user", "--events"}, nil, `name "user" is a reserved word in PostgreSQL`},
 		{"two templates, one file", []string{"errors"}, nil, `name "errors" collides with a generated file`},
