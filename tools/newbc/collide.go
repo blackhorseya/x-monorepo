@@ -51,7 +51,7 @@ func (p *Plan) checkCollisions(root string, d data) error {
 		if err := parse(rel, planned[rel]); err != nil {
 			return err
 		}
-		// The file parses, so what this mode adds is a name declared twice in one scope: a parameter, say.
+		// The file parses, so this mode adds the parser's declaration errors, such as a parameter declared twice.
 		if _, err := parser.ParseFile(token.NewFileSet(), rel, planned[rel], parser.DeclarationErrors); err != nil {
 			return fmt.Errorf("name %q collides with a declaration in %s: %w", d.Name, rel, err)
 		}
