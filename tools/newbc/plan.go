@@ -119,8 +119,9 @@ func checkName(name string) error {
 	if token.IsKeyword(name) {
 		return fmt.Errorf("name %q is a Go keyword and cannot be a package name", name)
 	}
-	// The universe scope is the compiler's own list. The whole of it is refused, including the names
-	// whose generated code happens to compile: that depends on what each template writes.
+	// types.Universe is the standard library go/types list, from the Go toolchain that runs this
+	// generator. The whole of it is refused, including the names whose generated code happens to
+	// compile: that depends on what each template writes.
 	if types.Universe.Lookup(name) != nil {
 		return fmt.Errorf("name %q is a Go predeclared identifier: the package name would hide it in the generated code", name)
 	}
