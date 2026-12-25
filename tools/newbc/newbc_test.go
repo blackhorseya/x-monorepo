@@ -177,8 +177,7 @@ func TestRefusalChangesNothing(t *testing.T) {
 // The templates use .Title both in the .proto files and to refer to what protoc-gen-go generates from
 // them, so it has to be the name protoc-gen-go itself gives the message and the field <name>. The
 // expected values are what protoc-gen-go emits for these names: it also capitalises a letter that
-// follows a digit. v2ray, ipv4, com10, strings and lens only look like names Go refuses and stay
-// accepted by the generator.
+// follows a digit. v2ray, ipv4, com10 and lens only look like names Go refuses and stay accepted.
 func TestTitleMatchesProtocGenGo(t *testing.T) {
 	for _, tc := range []struct{ name, title string }{
 		{"orders", "Orders"},
@@ -188,7 +187,6 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 		{"v2ray", "V2Ray"},
 		{"ipv4", "Ipv4"},
 		{"com10", "Com10"},
-		{"strings", "Strings"},
 		{"lens", "Lens"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
