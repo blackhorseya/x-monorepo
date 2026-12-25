@@ -337,7 +337,7 @@ tasks:
       - for: { var: MODULES, split: "\n" }
         cmd: |
           prof={{.BIN_DIR}}/coverage-$(echo {{shellQuote .ITEM}} | tr / _).out
-          (cd {{shellQuote .ITEM}} && go test -coverprofile="$prof" ./... >/dev/null)
+          out=$(cd {{shellQuote .ITEM}} && go test -coverprofile="$prof" ./...) || { rc=$?; printf '%s\n' "$out" >&2; echo "cover: coverage failed in "{{shellQuote .ITEM}} >&2; exit $rc; }
           printf '%-16s ' {{.ITEM}}; go tool cover -func="$prof" | tail -1
 
   # ── Build / run ─────────────────────────────────────────────────────────────
@@ -373,7 +373,7 @@ tasks:
     desc: 'the first step of helm-kind-up, on its own (#437): the kind cluster CLUSTER (created if it does not exist; kind writes the kubeconfig below, never ~/.kube/config), the kubeconfig bin/kind/kubeconfig-<CLUSTER> from `kind get kubeconfig --name`, and the namespace NS created through it. Everything after it uses only that kubeconfig, so nothing the caller has in KUBECONFIG or a context named kind-<CLUSTER> can aim a write at another cluster;'
     cmds:
       - mkdir -p "{{.BIN_DIR}}/kind"
-      - '{{.KIND_RUN}} kind get clusters 2>/dev/null | grep -qx {{.CLUSTER}} || {{.KIND_RUN}} kind create cluster --name {{.CLUSTER}} --kubeconfig "{{.KIND_KUBECONFIG}}" --wait 2m'
+      - '{{.KIND_RUN}} kind get clusters | grep -qx {{.CLUSTER}} || {{.KIND_RUN}} kind create cluster --name {{.CLUSTER}} --kubeconfig "{{.KIND_KUBECONFIG}}" --wait 2m'
       - '{{.KIND_RUN}} kind get kubeconfig --name {{.CLUSTER}} > "{{.KIND_KUBECONFIG}}.tmp" && chmod 600 "{{.KIND_KUBECONFIG}}.tmp" && mv "{{.KIND_KUBECONFIG}}.tmp" "{{.KIND_KUBECONFIG}}"'
       - '{{.KIND_RUN}} kubectl --kubeconfig "{{.KIND_KUBECONFIG}}" create namespace {{.NS}} --dry-run=client -o yaml | {{.KIND_RUN}} kubectl --kubeconfig "{{.KIND_KUBECONFIG}}" apply -f - >/dev/null'
     preconditions:
