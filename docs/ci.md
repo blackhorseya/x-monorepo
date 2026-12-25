@@ -132,4 +132,4 @@ CI 在 `refs/pull/N/merge` 上跑（見 `task merge-ready`），綠燈對得上�
 
 ### Claude-Session trailer
 
-repo 沒有這個規範：`CLAUDE.md`、`docs/`、`.github/`、`scripts/` 都沒有 `Claude-Session`，近 60 筆 commit 也沒有；commit 規則只有 Conventional Commits。#297 提到的 trailer 來自當次派工 brief，不是 repo 要求。
+repo 沒有要求這個 trailer；commit 規則只有 Conventional Commits。
