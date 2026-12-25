@@ -11,7 +11,7 @@
 #   rc    the task exits non-zero (and not by the deadline)
 #   hash  the SHA-256 of every file of the fixture (bin/ aside) is the same before and after
 #   msg   the output names the missing tool and says `task tools`
-# No git anywhere: the agend git shim redirects a fixture's git into the bound worktree, and a hash of the tree says
+# No git anywhere: the git on PATH can be a wrapper that redirects a fixture's git into another worktree, and a hash of the tree says
 # "nothing was written" without it. The fixture carries sentinels: a generated Go file and two OpenAPI documents made
 # stale on purpose, so any step that regenerates them changes the hash. Cells that never reach a write (the first command is
 # the missing tool itself) can only go red on msg; the table below says which.
