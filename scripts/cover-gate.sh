@@ -3,7 +3,7 @@
 # Domain is pure logic with no I/O, so anything below 100% is an untested rule.
 set -euo pipefail
 _lib=${BASH_SOURCE[0]%/*}; [ "$_lib" != "${BASH_SOURCE[0]}" ] || _lib=.   # this script's own directory, whatever the cwd (parameter expansion only)
-. "$_lib/best-effort.sh" || { echo "cover-gate: cannot load $_lib/best-effort.sh (value_of)" >&2; exit 2; }   # a missing library stops the script (#470)
+. "$_lib/best-effort.sh" || { echo "cover-gate: cannot load $_lib/best-effort.sh (value_of, capture)" >&2; exit 2; }   # a missing library stops the script (#470)
 self_dir=${0%/*}; [ "$self_dir" != "$0" ] || self_dir=.   # dirname without a $(…)
 cd "$self_dir/.." || exit 1
 # where the coverage profiles go: ./bin by default (git-ignored); COVER_PROFILE_DIR overrides it, an absolute path, or one relative to the repo root
@@ -25,7 +25,8 @@ for m in $mods; do
   for p in $pkgs; do
     checked=$((checked + 1))
     prof="$profile_dir/cover-${p//\//_}.out"
-    go test -coverprofile="$prof" "$p" >/dev/null
+    capture test_out test_rc go test -coverprofile="$prof" "$p" || exit 1   # stdout is shown only when go test failed
+    [ "$test_rc" = 0 ] || { printf '%s\n' "$test_out" >&2; echo "cover-gate: go test failed in $p" >&2; exit "$test_rc"; }
     pct=$(go tool cover -func="$prof" | tail -1 | awk '{print $3}' | tr -d '%') || exit $?
     if [[ "$pct" != "100.0" ]]; then
       echo "FAIL domain coverage $p = $pct% (want 100%)"; fail=1

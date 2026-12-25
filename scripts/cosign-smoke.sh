@@ -18,6 +18,15 @@ cd "$self_dir/.." || exit 1
 . "$self_dir/best-effort.sh" || exit 1   # capture: the status of the second sign next to what cosign printed
 work=$(mktemp -d) || exit $?; trap 'rm -rf "$work"' EXIT
 
+# key_step <step> <command…>: one key generation / import step inside $work. Its output (cosign and openssl name the files they
+# wrote, or the error; no key material) is shown only when it fails.
+in_work() { ( cd "$work" && "$@" ); }
+key_step() {
+  local step=$1 step_out step_rc; shift
+  capture -2 step_out step_rc in_work "$@" || exit 1
+  [ "$step_rc" = 0 ] || { printf '%s\n' "$step_out" >&2; echo "FAIL: $step step failed (exit $step_rc)" >&2; exit "$step_rc"; }
+}
+
 # signs_cmd <artifact>: the signs entry — cmd, args and the signature template, with goreleaser's
 # ${artifact} / ${signature} filled in — as $cmd (the command line) and $sig (the bundle it writes).
 # `--yes` is kept; the caller appends `--key`, which turns the keyless flow into a local one.
@@ -40,7 +49,7 @@ PY
 
 echo smoke > "$work/checksums.txt"
 signs_cmd "$work/checksums.txt"
-( cd "$work" && COSIGN_PASSWORD= cosign generate-key-pair >/dev/null 2>&1 )
+key_step "cosign generate-key-pair" env COSIGN_PASSWORD= cosign generate-key-pair
 echo "+ ${cmd[*]} --key $work/cosign.key"
 COSIGN_PASSWORD= "${cmd[@]}" --key "$work/cosign.key"
 [ -s "$sig" ] || { echo "signature file $sig was not written"; exit 1; }
@@ -55,22 +64,22 @@ echo "cosign $cosign_version signs and verifies with .goreleaser.yaml's flags"
 
 # Same artifact, same deterministic key, signed twice (#195). The content is unique per run, so
 # the first POST is always a new entry and the second one the equivalent entry.
-openssl genrsa -out "$work/rsa.pem" 2048 2>/dev/null
-( cd "$work" && COSIGN_PASSWORD= cosign import-key-pair --key rsa.pem >/dev/null 2>&1 )
+key_step "openssl genrsa" openssl genrsa -out rsa.pem 2048
+key_step "cosign import-key-pair" env COSIGN_PASSWORD= cosign import-key-pair --key rsa.pem
 entry_id=$(openssl rand -hex 16) || exit 1
 echo "equivalent-entry $entry_id" > "$work/equiv.txt"
 signs_cmd "$work/equiv.txt"
 COSIGN_PASSWORD= "${cmd[@]}" --key "$work/import-cosign.key" >/dev/null \
-  || { echo "FAIL: first signature of the artifact failed (Rekor unreachable, not the 409 case)"; exit 1; }
+  || { echo "FAIL: first signature of the artifact failed, so the 409 case was not reached; see cosign's output above"; exit 1; }
 # Both signs write the same $sig: drop the first bundle so the checks below see the second one only.
 rm -f "$sig"
 capture -2 out out_rc env COSIGN_PASSWORD= "${cmd[@]}" --key "$work/import-cosign.key" || exit 1
 if [ "$out_rc" != 0 ]; then
-  echo "FAIL: signing the same artifact again met an equivalent Rekor entry and cosign gave up (#195):"
+  echo "FAIL: signing the same artifact a second time failed (#195 is the equivalent-entry case). cosign's last two lines:"
   printf '%s\n' "$out" | sed -E 's/[0-9a-f]{40,}/<id>/g' | tail -n 2
   exit 1
 fi
 [ -s "$sig" ] || { echo "FAIL: the second signature wrote no bundle ($sig missing or empty)"; exit 1; }
 cosign verify-blob --key "$work/import-cosign.pub" --bundle "$sig" "$work/equiv.txt" \
-  || { echo "FAIL: the equivalent-entry bundle does not verify (signature or log inclusion)"; exit 1; }
+  || { echo "FAIL: cosign verify-blob failed on the second signature's bundle; see its output above"; exit 1; }
 echo "signing the same artifact twice reuses the existing Rekor entry and the bundle verifies"

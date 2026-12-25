@@ -83,7 +83,7 @@ jobs:
           CI_ALL: ${{ steps.classify.outputs.all != '0' && '1' || '' }}
           CI_BASE: ${{ steps.classify.outputs.base || 'origin/main' }}
         run: |
-          git fetch origin main:refs/remotes/origin/main 2>/dev/null || echo "git fetch origin main failed (exit $?): using the origin/main the checkout has" >&2
+          git fetch --quiet origin main:refs/remotes/origin/main || echo "git fetch origin main failed (exit $?): using the origin/main the checkout has" >&2
           # CI_ALL (classify said run everything): every module; otherwise the modules the diff from CI_BASE reaches
           # (a pull request: against origin/main; a main push `classify` cleared: since the last v* tag).
           # On a main push the diff against origin/main is empty, which would skip the whole test matrix. --matrix: one JSON array of
