@@ -1,7 +1,7 @@
 name: release
 run-name: "[release] ${{ github.event.workflow_run.head_sha || github.sha }}"
 
-# Every green CI run on main becomes a release:
+# The release chain for a commit on main (whether a run goes through it: "When it releases" below):
 #   prepare   release-drafter → draft release "vX.Y.Z" with notes from the merged PRs' titles
 #   build     goreleaser on that commit → archives onto the draft + one multi-arch image per
 #             app on ghcr, all tagged vX.Y.Z before anything is published. Every image carries an SBOM and
@@ -34,10 +34,13 @@ run-name: "[release] ${{ github.event.workflow_run.head_sha || github.sha }}"
 # a ref without these checks (a branch or v* tag from before them), or on a file that someone with write
 # access changed, is not bound by them.
 #
-# workflow_run has no paths-ignore, so `prepare` gates by hand: diff the commit against the last
-# published tag (scripts/releasable.sh) and skip the whole chain when nothing shipped changed. The
-# diff base is the last tag, not the parent commit — ci.yml cancels in-progress main runs, so two
-# quick merges fire release once, for the second head, and it must still see the first's changes.
+# When it releases. A ci run on main that concluded success starts `prepare`; workflow_run has no
+# paths-ignore, so `prepare` gates by hand: scripts/releasable.sh diffs the commit against the last v* tag
+# reachable from it. Files printed: release. Nothing printed: skip the whole chain. The script fails: the
+# job fails. `git describe` exits non-zero or prints no tag: release. A hand-started run
+# (workflow_dispatch): release without the diff. The diff base is the last tag, not the parent commit —
+# ci.yml cancels in-progress main runs, so two quick merges fire release once, for the second head, and it
+# must still see the first's changes.
 #
 # workflow_run's github.sha is default-branch HEAD, not the commit CI ran on: use
 # github.event.workflow_run.head_sha everywhere. A release published with GITHUB_TOKEN emits

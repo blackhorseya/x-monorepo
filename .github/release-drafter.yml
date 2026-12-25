@@ -2,8 +2,8 @@
 # release is filed by its Conventional Commits title (`when.conventional` parses the title; no labels),
 # and the next version comes from the matching category's semver-increment:
 # `!` → major, feat → minor, everything else → patch.
-# Run by .github/workflows/release.yml (prepare job) after every green CI on main; the same
-# workflow then fills the draft with goreleaser and publishes it. Nobody tags by hand.
+# Run by .github/workflows/release.yml (prepare job) when that run releases (the condition: its header);
+# the same workflow then fills the draft with goreleaser and publishes it. Nobody tags by hand.
 # The autolabeler block at the bottom is used by .github/workflows/labeler.yml alone
 # (pull_request): labels are for the PR list, nothing here reads them.
 # sync-labels: a label from a rule that no longer matches is removed again.
