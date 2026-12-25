@@ -20,7 +20,7 @@ task new-bc -- <name> --events   # 有 event：outbox、同 BC 的 consumer、in
 - `scripts/bcs.jq`：`^[a-z][a-z0-9]*$`（`gen-openapi` 用它，產生器直接 exec `jq` 跑它；`MODULES` 用的是另一份 `scripts/modules.jq`，白名單不同）
 - 最長 30 字元（名稱是 Postgres schema，也是 `events_<topic>` 表名的一段）
 - 不是 Go keyword，不是 `kernel`、`platform`、`main`
-- 不是 Go 內建（predeclared）識別字（`types.Universe` 裡的名稱，例如 `string`、`len`、`true`、`nil`、`any`）：產生的 package 名會遮住它
+- 不是 Go 內建（predeclared）識別字（`types.Universe` 裡的名稱，例如 `string`、`len`、`true`、`nil`、`any`）：BC 的 package 名會遮住內建識別字，import 它的檔案就用不到那個內建
 - 不能是 Go module path 不接受的名稱（例如 `v2`、`aux`）：`pkgs/<name>` 要能當 module
 - `pkgs/<name>` 或 `protos/<name>` 已存在 → 拒絕
 
