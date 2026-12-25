@@ -130,6 +130,17 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/`},
 		{"SQL reserved word", []string{"order"}, nil, `name "order" is a reserved word in PostgreSQL`},
 		{"SQL reserved word, events", []string{"user", "--events"}, nil, `name "user" is a reserved word in PostgreSQL`},
+		{"collides: a declaration", []string{"ledger"}, func(t *testing.T, root string) {
+			write(t, root, "apps/rpc/helper_test.go", []byte("package main\n\nfunc ledger() {}\n"))
+		}, `name "ledger" collides with a declaration in apps/rpc/helper_test.go`},
+		{"toolchain: documentation", []string{"documentation"}, nil, `name "documentation" cannot be a bounded context`},
+		{"toolchain: internal", []string{"internal"}, nil, `name "internal" cannot be a bounded context`},
+		{"toolchain: vendor", []string{"vendor", "--events"}, nil, `name "vendor" cannot be a bounded context`},
+		{"toolchain: testdata", []string{"testdata"}, nil, `name "testdata" cannot be a bounded context`},
+		{"protoc-gen-go: descriptor", []string{"descriptor"}, nil, `name "descriptor" cannot be a bounded context`},
+		{"protoc-gen-go: marshal", []string{"marshal"}, nil, `name "marshal" cannot be a bounded context`},
+		{"protoc-gen-go: reset", []string{"reset"}, nil, `name "reset" cannot be a bounded context`},
+		{"protoc-gen-go: unmarshal", []string{"unmarshal"}, nil, `name "unmarshal" cannot be a bounded context`},
 		{"two templates, one file", []string{"errors"}, nil, `name "errors" collides with a generated file`},
 		{"two templates, one file, events", []string{"events", "--events"}, nil, `name "events" collides with a generated file`},
 		{"missing anchor", []string{"alpha"}, func(t *testing.T, root string) {
@@ -244,6 +255,32 @@ func TestCollisionRuleFollowsTheTree(t *testing.T) {
 			}
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit %d, want 1 and %q (stderr: %s)", code, tc.want, stderr)
+			}
+		})
+	}
+}
+
+// Names a bounded context may well want stay free: a helper of apps/ that takes one of them again makes
+// the generator refuse it, and this test says so. It reads the real apps/, not only the shared files.
+func TestPlausibleNamesStayFree(t *testing.T) {
+	for _, name := range []string{"quote", "budget", "registration", "template", "target", "note"} {
+		t.Run(name, func(t *testing.T) {
+			root := repoCopy(t)
+			for _, app := range []string{"migrate", "rpc", "worker"} {
+				files, err := filepath.Glob(filepath.Join("..", "..", "apps", app, "*.go"))
+				if err != nil || len(files) == 0 {
+					t.Fatalf("apps/%s: %v, %d files", app, err, len(files))
+				}
+				for _, file := range files {
+					b, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					write(t, root, "apps/"+app+"/"+filepath.Base(file), b)
+				}
+			}
+			if code, stderr := gen(root, name, "--events"); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr)
 			}
 		})
 	}

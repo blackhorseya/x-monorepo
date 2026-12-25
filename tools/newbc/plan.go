@@ -106,8 +106,11 @@ func Generate(o Options) (*Plan, error) {
 	if err := p.editShared(o, d, work); err != nil {
 		return nil, err
 	}
-	// The collision checks come last: the second reads the files as they would be written.
+	// The collision checks come last: checkCollisions reads the files as they would be written.
 	if err := checkSQL(o.Name); err != nil {
+		return nil, err
+	}
+	if err := checkSpecial(o.Name); err != nil {
 		return nil, err
 	}
 	if err := p.checkCollisions(o.Root, d); err != nil {

@@ -20,11 +20,33 @@ symmetric table tablesample then to trailing true union unique user using variad
 window with
 `)
 
+// special are names the Go toolchain or protoc-gen-go treat on their own. That behaviour is fixed in
+// those tools and cannot be derived from the files the generator writes, so it is listed here.
+var special = map[string]string{
+	"documentation": "go/build ignores the files of a package named documentation",
+	"internal":      "a package under pkgs/internal cannot be imported by the apps",
+	"vendor":        "Go reads a vendor path element as vendored code",
+	"testdata":      "./... skips a testdata directory, so the domain tests would silently not run",
+	"descriptor":    "protoc-gen-go renames a message field of this name, and the generated code no longer compiles",
+	"marshal":       "protoc-gen-go renames a message field of this name, and the generated code no longer compiles",
+	"reset":         "protoc-gen-go renames a message field of this name, and the generated code no longer compiles",
+	"unmarshal":     "protoc-gen-go renames a message field of this name, and the generated code no longer compiles",
+}
+
 // checkSQL refuses a reserved word: the migration templates write the name unquoted (CREATE TABLE
 // <name>.<name>s), which neither the build nor vet notices.
 func checkSQL(name string) error {
 	if slices.Contains(sqlReserved, name) {
 		return fmt.Errorf("name %q is a reserved word in PostgreSQL: the BC's migrations use it unquoted as a schema name, which is a syntax error; pick another (for example \"ordering\" instead of \"order\")", name)
+	}
+
+	return nil
+}
+
+// checkSpecial refuses a name of special.
+func checkSpecial(name string) error {
+	if why, ok := special[name]; ok {
+		return fmt.Errorf("name %q cannot be a bounded context: %s", name, why)
 	}
 
 	return nil
