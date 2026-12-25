@@ -84,12 +84,12 @@ func TestSecret_MalformedURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = (&template{base: base}).urlFor("acc_x")
+	_, err = (&dbTemplate{base: base}).urlFor("acc_x")
 	if err == nil {
 		t.Fatal("urlFor accepted an invalid sslmode")
 	}
 	requireNoSecret(t, "urlFor", err.Error(), synthSecret, "127.0.0.1")
-	err = (&template{live: map[string]bool{}}).drop(context.Background(), "postgres://u:"+synthSecret+"@127.0.0.1:1/x?sslmode=bogus")
+	err = (&dbTemplate{live: map[string]bool{}}).drop(context.Background(), "postgres://u:"+synthSecret+"@127.0.0.1:1/x?sslmode=bogus")
 	if err == nil {
 		t.Fatal("drop accepted an invalid url")
 	}
