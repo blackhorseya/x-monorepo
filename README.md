@@ -191,7 +191,7 @@ Connect / gRPC / gRPC-Web 三種協定都有 E2E test（`apps/rpc/main_test.go`�
 
 **目前狀態**：這套機制（platform 的 outbox / inbox / poison / eventbus、`worker poison|prune`、`admin.v1.AdminService`）都還在，但現在沒有任何 BC 發 event 或有 consumer：`worker` 沒有 handler，啟動後只等 signal；poison 服務的 schema 清單是空的。下面以 `<bc>` 表示「有 event 的 BC」；有 event 的完整範例保存在 reference repo（見上方）。
 
-x-brain pitfall `best-effort-publish-loses-one-shot-events`：「存完再 best-effort publish」掉一次就是永久掉。這裡的做法：
+「存完再 best-effort publish」：publish 掉了又沒有補發途徑，那個事件就永久掉了。這裡的做法：
 
 | 層 | 做什麼 | 位置 |
 |---|---|---|

@@ -85,9 +85,9 @@
 - 這份只比較 job 數與 job 秒數，不證明哪個 job 的變動來自哪一個 commit；C 的三次 run 除 #536 的移除外，還含 #537（移除 cosign 腳本）、#540（e2e spec）、#541（chart bump），沒有逐 job 拆開。
 - 刻意不放進來的 run：c4dd88ad（#529）的 run 42548765356 是 attempt 2（attempt 1 的 `console-e2e (3)` failure，原因未查）；它的 jobs 全標 attempt 2，但最早的 job 開始時間（02:03:12Z）早於 attempt 2 的 `run_started_at`（02:11:36Z），算出的 wall 660s 混了兩次 attempt，所以往前改取 5a0d66b6。
 
-## 本機 hook 證據：AgEnD hooks ≠ lefthook（#300）
+## 本機 hook 證據：外部工具的 hooks ≠ lefthook（#300）
 
-`git commit` / `git push` 成功，不代表 `lefthook.yml` 的 `gate-fast` / `gate-local` 跑過：git 只執行 active `core.hooksPath` 底下**同名**的 hook。AgEnD 管理的 worktree 會把 `core.hooksPath` 指向 `~/.agend/hooks`，那裡只有 `prepare-commit-msg`、`reference-transaction` 等 AgEnD hooks，沒有 `pre-commit` / `pre-push`，也不呼叫 lefthook。`task tools:hooks` 裝的 lefthook 因此不會被觸發。
+`git commit` / `git push` 成功，不代表 `lefthook.yml` 的 `gate-fast` / `gate-local` 跑過：git 只執行 active `core.hooksPath` 底下**同名**的 hook。有些 worktree 工具會把 `core.hooksPath` 指向外部工具設定的 hooks 目錄；那個目錄沒有呼叫 lefthook 的 `pre-commit` / `pre-push` 時，`task tools:hooks` 裝的 lefthook 不會被觸發。
 
 ### 1. 先驗證 hook 有沒有真的掛上
 
@@ -97,7 +97,7 @@ ls -l "$(git rev-parse --git-path hooks)"       # 預設路徑
 ls -l "$(git config --get core.hooksPath)"      # 有設 hooksPath 時看這個
 ```
 
-要看到 `pre-commit` / `pre-push` 且內容呼叫 lefthook（`grep -l lefthook <hook>`），才能說 lefthook 掛上。找不到就視為**沒掛上**。AgEnD 的 hooks 與 Claude Code 的 `.claude/settings.json` hooks（`PostToolUse` / `Stop`）也各自獨立，不能互相當證據。
+要看到 `pre-commit` / `pre-push` 且內容呼叫 lefthook（`grep -l lefthook <hook>`），才能說 lefthook 掛上。找不到就視為**沒掛上**。外部工具的 hooks 與 Claude Code 的 `.claude/settings.json` hooks（`PostToolUse` / `Stop`）也各自獨立，不能互相當證據。
 
 ### 2. 沒掛上時：在 exact head 手動跑門檻
 
@@ -113,7 +113,7 @@ ls -l "$(git config --get core.hooksPath)"      # 有設 hooksPath 時看這個
 
 ```text
 head: 0b95a126…（git rev-parse HEAD）
-core.hooksPath: /Users/sean/.agend/hooks（file:…/.git/config）；hooks 目錄無 pre-commit / pre-push
+core.hooksPath: <外部工具的 hooks 目錄>（file:…/.git/config）；hooks 目錄無 pre-commit / pre-push
 $ task gate-local → exit 0（check-gen-fresh 乾淨、buf lint 乾淨、affected modules go test -race ok）
 結論：手動 gate 通過，hook 未執行
 ```
@@ -128,8 +128,8 @@ CI 在 `refs/pull/N/merge` 上跑（見 `task merge-ready`），綠燈對得上�
 
 ### 5. 不要繞過 hook
 
-不用 `-c core.hooksPath=/dev/null`、`--no-verify` 跳過 hook，除非 lead 明確授權；授權時要在回報裡寫明被跳過的 commit 與理由。也不要為了讓 lefthook 跑起來去改全域 `core.hooksPath` 或 `~/.agend/hooks`（影響其他 worktree 與 daemon 保護）；缺 hook 就走第 2 點手動跑。
+不用 `-c core.hooksPath=/dev/null`、`--no-verify` 跳過 hook，除非 lead 明確授權；授權時要在回報裡寫明被跳過的 commit 與理由。也不要為了讓 lefthook 跑起來去改全域 `core.hooksPath` 或外部工具設定的 hooks 目錄（會影響其他 worktree，也可能拿掉該工具的保護）；缺 hook 就走第 2 點手動跑。
 
 ### Claude-Session trailer
 
-repo 沒有這個規範：`CLAUDE.md`、`docs/`、`.github/`、`scripts/` 都沒有 `Claude-Session`，近 60 筆 commit 也沒有；commit 規則只有 Conventional Commits。#297 提到的 trailer 來自當次派工 brief，不是 repo 要求。AgEnD 的 `prepare-commit-msg` 注入的是 `Agend-*` 與選用的 `Signed-off-by`，且 hook 失敗不擋 commit。
+repo 沒有要求這個 trailer；commit 規則只有 Conventional Commits。
