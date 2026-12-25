@@ -120,8 +120,9 @@ func Generate(o Options) (*Plan, error) {
 	return p, nil
 }
 
-// checkName is the part of the name rule that scripts/bcs.jq does not state. The rest (the
-// ^[a-z][a-z0-9]*$ allowlist) is bcs.jq's, run on the new go.work in editShared: one rule, one place.
+// checkName is the part of the name rule checked on the name alone, before anything renders. The
+// ^[a-z][a-z0-9]*$ allowlist is scripts/bcs.jq's, run on the new go.work: one rule, one place. What depends
+// on SQL, the Go tools or the files to be written is in refused.go and collide.go.
 func checkName(name string) error {
 	if why, ok := reserved[name]; ok {
 		return fmt.Errorf("name %q is reserved: %s", name, why)

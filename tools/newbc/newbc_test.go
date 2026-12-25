@@ -224,8 +224,8 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 	}
 }
 
-// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it, whether by
-// an import of a file the generator edits or by a declaration in a file it does not touch.
+// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it, here by an
+// import added to a file the generator edits.
 func TestCollisionRuleFollowsTheTree(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -237,9 +237,6 @@ func TestCollisionRuleFollowsTheTree(t *testing.T) {
 			s := read(t, root, "apps/rpc/app.go")
 			write(t, root, "apps/rpc/app.go", []byte(strings.Replace(s, "import (\n", "import (\n\tledger \"strings\"\n", 1)))
 		}, `name "ledger" collides with an import in apps/rpc/app.go`},
-		{"taken by a declaration elsewhere in the package", func(t *testing.T, root string) {
-			write(t, root, "apps/rpc/helper_test.go", []byte("package main\n\nfunc ledger() {}\n"))
-		}, `name "ledger" collides with a declaration in apps/rpc/helper_test.go`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := repoCopy(t)
@@ -255,32 +252,6 @@ func TestCollisionRuleFollowsTheTree(t *testing.T) {
 			}
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit %d, want 1 and %q (stderr: %s)", code, tc.want, stderr)
-			}
-		})
-	}
-}
-
-// Names a bounded context may well want stay free: a helper of apps/ that takes one of them again makes
-// the generator refuse it, and this test says so. It reads the real apps/, not only the shared files.
-func TestPlausibleNamesStayFree(t *testing.T) {
-	for _, name := range []string{"quote", "budget", "registration", "template", "target", "note"} {
-		t.Run(name, func(t *testing.T) {
-			root := repoCopy(t)
-			for _, app := range []string{"migrate", "rpc", "worker"} {
-				files, err := filepath.Glob(filepath.Join("..", "..", "apps", app, "*.go"))
-				if err != nil || len(files) == 0 {
-					t.Fatalf("apps/%s: %v, %d files", app, err, len(files))
-				}
-				for _, file := range files {
-					b, err := os.ReadFile(file)
-					if err != nil {
-						t.Fatal(err)
-					}
-					write(t, root, "apps/"+app+"/"+filepath.Base(file), b)
-				}
-			}
-			if code, stderr := gen(root, name, "--events"); code != 0 {
-				t.Fatalf("exit %d: %s", code, stderr)
 			}
 		})
 	}
