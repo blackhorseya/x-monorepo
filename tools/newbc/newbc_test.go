@@ -125,6 +125,13 @@ func TestRefusalChangesNothing(t *testing.T) {
 		{"module path com1", []string{"com1"}, nil, `name "com1" cannot be a Go module path element: "com1" disallowed as path element component on Windows`},
 		{"module path aux", []string{"aux"}, nil, `name "aux" cannot be a Go module path element: "aux" disallowed as path element component on Windows`},
 		{"existing BC", []string{"legacy"}, nil, "already exists"},
+		{"collides: two imports", []string{"config"}, nil, `name "config" collides with an import in apps/rpc/app.go`},
+		{"collides: standard library import", []string{"context", "--events"}, nil, `name "context" collides with an import in apps/rpc/app.go`},
+		{"collides: a parameter", []string{"cfg"}, nil, `name "cfg" collides with a variable in apps/rpc/wire.go`},
+		{"SQL reserved word", []string{"order"}, nil, `name "order" is a reserved word in PostgreSQL`},
+		{"SQL reserved word, events", []string{"user", "--events"}, nil, `name "user" is a reserved word in PostgreSQL`},
+		{"two templates, one file", []string{"errors"}, nil, `name "errors" collides with a generated file`},
+		{"two templates, one file, events", []string{"events", "--events"}, nil, `name "events" collides with a generated file`},
 		{"missing anchor", []string{"alpha"}, func(t *testing.T, root string) {
 			write(t, root, "buf.gen.yaml", []byte(strings.ReplaceAll(read(t, root, "buf.gen.yaml"), "# new-bc:go-package", "# gone")))
 		}, "not found"},
@@ -188,6 +195,8 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 		{"ipv4", "Ipv4"},
 		{"com10", "Com10"},
 		{"lens", "Lens"},
+		{"ordering", "Ordering"},
+		{"payment", "Payment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := repoCopy(t)
@@ -199,6 +208,42 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 				if got, want := read(t, root, rel), "\nmessage "+message+" {"; !strings.Contains(got, want) {
 					t.Errorf("%s has no %q:\n%s", rel, strings.TrimSpace(want), got)
 				}
+			}
+		})
+	}
+}
+
+// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it, whether by
+// an import of a file the generator edits or by a declaration in a file it does not touch.
+func TestCollisionRuleFollowsTheTree(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		take func(t *testing.T, root string)
+		want string // empty: accepted
+	}{
+		{"free", nil, ""},
+		{"taken by an import", func(t *testing.T, root string) {
+			s := read(t, root, "apps/rpc/app.go")
+			write(t, root, "apps/rpc/app.go", []byte(strings.Replace(s, "import (\n", "import (\n\tledger \"strings\"\n", 1)))
+		}, `name "ledger" collides with an import in apps/rpc/app.go`},
+		{"taken by a declaration elsewhere in the package", func(t *testing.T, root string) {
+			write(t, root, "apps/rpc/helper_test.go", []byte("package main\n\nfunc ledger() {}\n"))
+		}, `name "ledger" collides with a declaration in apps/rpc/helper_test.go`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := repoCopy(t)
+			if tc.take != nil {
+				tc.take(t, root)
+			}
+			code, stderr := gen(root, "ledger")
+			if tc.want == "" {
+				if code != 0 {
+					t.Fatalf("exit %d: %s", code, stderr)
+				}
+				return
+			}
+			if code != 1 || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("exit %d, want 1 and %q (stderr: %s)", code, tc.want, stderr)
 			}
 		})
 	}
