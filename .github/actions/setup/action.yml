@@ -62,8 +62,9 @@ runs:
 
     # Module cache: ONE entry for the repo, only the downloaded zips (a module is extracted on first
     # use, ~2 s for apps/rpc against restoring ~400 MB of extracted files). Keyed on go.sum alone: a
-    # module version never changes, so the entry never goes stale, and a go.sum bump restores the
-    # previous one and downloads the difference. A pull request only ever reads it.
+    # module version never changes, so the entry never goes stale, and after a go.sum bump the most
+    # recently created entry that can still be restored comes back and the difference is downloaded.
+    # A pull request only ever reads it.
     - id: gomod-rw
       if: inputs.go-cache == 'true' && steps.plan.outputs.write == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

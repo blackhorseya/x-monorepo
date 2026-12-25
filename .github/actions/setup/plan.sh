@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
 # The one place that decides who may WRITE a cache and which Go build cache a job uses (#450).
 # Called by .github/actions/setup; every cache step reads its
-# outputs, none repeats the condition. scripts/test.sh pins that the low-trust triggers
-# (pull_request, pull_request_target, workflow_run, schedule, issue_comment) never write.
+# outputs, none repeats the condition. scripts/test.sh pins that pull_request, pull_request_target,
+# workflow_run, schedule and issue_comment never write.
 #
 #   EVENT_NAME=push REF=refs/heads/main DEFAULT_BRANCH=main SCOPE=lint .github/actions/setup/plan.sh
 #
 # Inputs (environment): EVENT_NAME github.event_name, REF github.ref, DEFAULT_BRANCH
 # github.event.repository.default_branch, SCOPE the setup action's cache-scope.
 # Outputs (to $GITHUB_OUTPUT, else stdout), one key=value per line:
-#   write       "true" only for push / workflow_dispatch on the default branch. GitHub gives every
-#               other trigger that resolves to the default branch (workflow_run, pull_request_target,
-#               schedule-less issue_comment, ...) read-only access to its caches, and a pull request
-#               writes into refs/pull/N/merge, where it only evicts the entries main needs.
+#   write       "true" only for push / workflow_dispatch on the default branch. That is this
+#               repository's choice, not GitHub's limit: which triggers GitHub lets write, and
+#               where a pull request run writes, are in docs/ci.md "Go cache".
 #   week        ISO week, the generation of the Go build caches.
 #   group       which shared Go build cache the scope reads ("" = none: module cache only).
 #   save_build  "true" when this run writes the group's build cache: write, and the scope is the
