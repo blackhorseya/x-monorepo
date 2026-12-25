@@ -359,8 +359,9 @@ tasks:
     cmds:
       - for: { var: PROFILES }
         cmd: |
-          helm lint --strict {{.CHART}} -f {{.ITEM}} >/dev/null
-          helm template t {{.CHART}} -f {{.ITEM}} | {{.KUBECONFORM}} -strict -summary -kubernetes-version 1.30.0 -schema-location default -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{"{{"}}.Group{{"}}"}}/{{"{{"}}.ResourceKind{{"}}"}}_{{"{{"}}.ResourceAPIVersion{{"}}"}}.json' >/dev/null
+          set -o pipefail
+          helm lint --strict {{.CHART}} -f {{.ITEM}}
+          helm template t {{.CHART}} -f {{.ITEM}} | {{.KUBECONFORM}} -strict -summary -kubernetes-version 1.30.0 -schema-location default -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{"{{"}}.Group{{"}}"}}/{{"{{"}}.ResourceKind{{"}}"}}_{{"{{"}}.ResourceAPIVersion{{"}}"}}.json'
           helm template t {{.CHART}} -f {{.ITEM}} | deployments/helm/check.py {{.ITEM}}
       # every file `task tools` chmods +x is already 100755 in the index: a tools-cache miss must not turn gen-freshness red on a mode-only diff (#454). Kind scripts live here, so the helm job is the one a new 100644 script reaches
       - scripts/check-script-modes.sh
