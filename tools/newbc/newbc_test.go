@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,34 +225,58 @@ func TestTitleMatchesProtocGenGo(t *testing.T) {
 	}
 }
 
-// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it, here by an
-// import added to a file the generator edits.
+// The collision rule is read off the tree, not listed: a name is refused once apps/ takes it. The tree is
+// read as Go reads it, from a checkout whose path is taken literally.
 func TestCollisionRuleFollowsTheTree(t *testing.T) {
+	declare := func(file, header string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			write(t, root, "apps/rpc/"+file, []byte(header+"package main\n\nfunc ledger() {}\n"))
+		}
+	}
 	for _, tc := range []struct {
-		name string
-		take func(t *testing.T, root string)
-		want string // empty: accepted
+		name     string
+		checkout string // the name of the checkout directory, if it matters
+		take     func(t *testing.T, root string)
+		want     string // empty: accepted
 	}{
-		{"free", nil, ""},
-		{"taken by an import", func(t *testing.T, root string) {
+		{name: "free"},
+		{name: "taken by an import", take: func(t *testing.T, root string) {
 			s := read(t, root, "apps/rpc/app.go")
 			write(t, root, "apps/rpc/app.go", []byte(strings.Replace(s, "import (\n", "import (\n\tledger \"strings\"\n", 1)))
-		}, `name "ledger" collides with an import in apps/rpc/app.go`},
+		}, want: `name "ledger" collides with an import in apps/rpc/app.go`},
+		{name: "brackets in the checkout path, name taken", checkout: "repo[x]", take: declare("helper.go", ""),
+			want: `name "ledger" collides with a declaration in apps/rpc/helper.go`},
+		{name: "unclosed bracket in the checkout path, name free", checkout: "repo["},
+		{name: "declared in a file Go ignores for its _", take: declare("_local.go", "")},
+		{name: "declared in a file Go ignores for its dot", take: declare(".local.go", "")},
+		{name: "declared behind a build constraint", take: declare("helper.go", "//go:build ignore\n\n"),
+			want: `name "ledger" collides with a declaration in apps/rpc/helper.go`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := repoCopy(t)
+			if tc.checkout != "" {
+				moved := filepath.Join(t.TempDir(), tc.checkout)
+				if err := os.Rename(root, moved); err != nil {
+					t.Fatal(err)
+				}
+				root = moved
+			}
 			if tc.take != nil {
 				tc.take(t, root)
 			}
+			before := snapshot(t, root)
 			code, stderr := gen(root, "ledger")
 			if tc.want == "" {
 				if code != 0 {
-					t.Fatalf("exit %d: %s", code, stderr)
+					t.Fatalf("exit %d, want 0 (stderr: %s)", code, stderr)
 				}
 				return
 			}
 			if code != 1 || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit %d, want 1 and %q (stderr: %s)", code, tc.want, stderr)
+			}
+			if !maps.Equal(before, snapshot(t, root)) {
+				t.Fatal("the refusal changed the tree")
 			}
 		})
 	}
