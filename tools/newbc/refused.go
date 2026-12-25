@@ -24,6 +24,7 @@ window with
 // those tools and cannot be derived from the files the generator writes, so it is listed here.
 var special = map[string]string{
 	"documentation": "go/build ignores the files of a package named documentation",
+	"init":          "Go does not allow a package to be imported as init",
 	"internal":      "Go restricts imports of an internal directory: the apps cannot import pkgs/internal, nor the other layers domain/internal",
 	"vendor":        "Go reads a vendor path element as vendored code",
 	"testdata":      "./... skips a testdata directory, so the domain tests would silently not run",

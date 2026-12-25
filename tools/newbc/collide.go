@@ -17,11 +17,12 @@ import (
 	"strings"
 )
 
-// checkCollisions refuses a BC name that would not compile because a package the plan imports for the
-// new BC (its own package, domain/<name>, <name>pg …) goes by a name that is taken where it is
-// imported: by another import of the file, by a package-level declaration of the package, or by a
-// variable of a function that also selects from that name. It reads the planned files, so what it
-// refuses follows the templates and apps/. It does not type-check.
+// checkCollisions refuses a BC name it can see would not compile: the planned files declare a name twice
+// in one scope, or a package the plan imports for the new BC (its own package, domain/<name>,
+// <name>pg …) goes by a name that is taken where it is imported — by another import of the file, by a
+// package-level declaration of the package, or by a variable that is also selected from. It reads the
+// planned files, so what it refuses follows the templates and apps/. It does not type-check and does not
+// read what is generated afterwards, so a name it accepts can still fail to build.
 func (p *Plan) checkCollisions(root string, d data) error {
 	bcPkg := d.Module + "/pkgs/" + d.Name
 	planned := map[string][]byte{}
@@ -49,6 +50,10 @@ func (p *Plan) checkCollisions(root string, d data) error {
 	for _, rel := range slices.Sorted(maps.Keys(planned)) {
 		if err := parse(rel, planned[rel]); err != nil {
 			return err
+		}
+		// The file parses, so what this mode adds is a name declared twice in one scope: a parameter, say.
+		if _, err := parser.ParseFile(token.NewFileSet(), rel, planned[rel], parser.DeclarationErrors); err != nil {
+			return fmt.Errorf("name %q collides with a declaration in %s: %w", d.Name, rel, err)
 		}
 	}
 	// A package-level declaration may sit in a file the generator does not touch.
@@ -89,7 +94,7 @@ func (p *Plan) checkCollisions(root string, d data) error {
 		}
 		for _, local := range ours {
 			if count[local] > 1 {
-				return fmt.Errorf("name %q collides with an import in %s: two imports there would be named %s", d.Name, rel, local)
+				return fmt.Errorf("name %q collides with an import in %s: two imports there may go by the name %s", d.Name, rel, local)
 			}
 			if at, ok := declared[path.Dir(rel)+" "+f.Name.Name+" "+local]; ok {
 				return fmt.Errorf("name %q collides with a declaration in %s: %s imports a package as %s into the same package", d.Name, at, rel, local)
@@ -184,29 +189,41 @@ func importNames(spec *ast.ImportSpec, imp, root, module string, planned map[str
 	return []string{strings.TrimSuffix(strings.TrimPrefix(name, "go-"), "-go")}, nil
 }
 
-// shadowedIn names a top-level function of f whose body selects from a variable called name, where
-// the import of that name can no longer be reached. The signature is not looked at: a parameter's scope
-// starts at the body.
+// shadowedIn names a top-level function or variable of f that selects from a variable called name, where
+// the import of that name can no longer be reached.
 func shadowedIn(f *ast.File, name string) string {
 	for _, decl := range f.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Body == nil {
-			continue
-		}
-		found := false
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if sel, ok := n.(*ast.SelectorExpr); ok {
-				id, ok := sel.X.(*ast.Ident)
-				// the parser resolves an identifier to the declaration in its scope; an import has none
-				found = found || ok && id.Name == name && id.Obj != nil
+		switch decl := decl.(type) {
+		case *ast.FuncDecl:
+			if selectsFromVariable(decl, name) {
+				return decl.Name.Name
 			}
-
-			return !found
-		})
-		if found {
-			return fn.Name.Name
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				// a variable may hold a function literal
+				if v, ok := spec.(*ast.ValueSpec); ok && selectsFromVariable(v, name) {
+					return v.Names[0].Name
+				}
+			}
 		}
 	}
 
 	return ""
+}
+
+// selectsFromVariable reports whether node holds name.x where name is not the import. The parser resolves
+// an identifier to the declaration in scope where it stands and an import has none, so a parameter type
+// that names the import does not count.
+func selectsFromVariable(node ast.Node, name string) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			id, ok := sel.X.(*ast.Ident)
+			found = found || ok && id.Name == name && id.Obj != nil
+		}
+
+		return !found
+	})
+
+	return found
 }
