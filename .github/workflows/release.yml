@@ -122,11 +122,13 @@ jobs:
       # without one, so create it locally on the commit being released. Never pushed.
       - run: git tag "${{ needs.prepare.outputs.tag }}" "$HEAD_SHA"
       # Share the Go build cache with ci.yml's release-snapshot job (plan.sh group "cross"): same 12
-      # cross-compile targets and flags (-X only changes the link step). This run is a workflow_run, which
-      # GitHub gives read-only access to the default branch's caches: it restores what ci.yml's
-      # release-snapshot saved on its main push (weekly) and never writes. A missing entry only makes the
-      # cross-compiles cold (slower), it cannot change the result. The default scope would be this job's
-      # name, "build", i.e. the host-only `bin` group.
+      # cross-compile targets and flags (-X only changes the link step). What this run may do depends on
+      # its trigger. workflow_run: GitHub gives read-only access to the default branch's caches, so it
+      # restores the group's entry and never writes. workflow_dispatch on main: plan.sh gives write=true
+      # and save_build=true, so it saves the cross entry when the save conditions in docs/ci.md hold (for
+      # one, this week's entry does not exist yet). A missing entry only makes the cross-compiles cold
+      # (slower), it cannot change the result. The default scope would be this job's name, "build", i.e.
+      # the host-only `bin` group.
       - uses: ./.github/actions/setup
         with:
           cache-scope: release-snapshot
