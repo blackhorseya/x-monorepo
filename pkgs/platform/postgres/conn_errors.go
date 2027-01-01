@@ -71,6 +71,12 @@ func redactConnErr(err error, target string) error {
 		unk   x509.UnknownAuthorityError
 		cert  *tls.CertificateVerificationError
 		rec   tls.RecordHeaderError
+		// sslmode=verify-ca verifies in pgx's own callback, so what
+		// x509.Certificate.Verify returns arrives without cert around it.
+		host    x509.HostnameError
+		invalid x509.CertificateInvalidError
+		ext     x509.UnhandledCriticalExtension
+		roots   x509.SystemRootsError
 	)
 	switch {
 	case errors.As(err, &pgErr):
@@ -90,7 +96,8 @@ func redactConnErr(err error, target string) error {
 		e.kind = "host lookup failed"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		e.kind = "connection refused"
-	case errors.As(err, &cert) || errors.As(err, &unk) || errors.As(err, &rec):
+	case errors.As(err, &cert) || errors.As(err, &unk) || errors.As(err, &rec) ||
+		errors.As(err, &host) || errors.As(err, &invalid) || errors.As(err, &ext) || errors.As(err, &roots):
 		e.kind = "TLS handshake failed"
 	default:
 		e.kind = "connection failed"
