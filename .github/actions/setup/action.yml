@@ -120,7 +120,7 @@ runs:
       uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
       continue-on-error: true
       with:
-        version: ${{ steps.task-version.outputs.version }}
+        version: 0.0.0
         repo-token: ${{ github.token }}
 
     - if: steps.task-install.outcome == 'failure'
