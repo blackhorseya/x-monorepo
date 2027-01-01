@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Predicts the version release-drafter will resolve for head: the Conventional Commits types of
-# the commits since the last v* tag, bumped the way .github/release-drafter.yml says —
-# `!` / BREAKING CHANGE → major, feat → minor, anything else → patch (test is excluded from the
-# notes but the resolver still defaults to patch). The drafter itself counts merged PRs since the
-# last *published* release and resolves on their titles; on main every commit is a squash-merged PR
-# with that title, so the two agree unless someone pushed to main by hand.
+# Predicts the version release-drafter will resolve for head, from the Conventional Commits types of
+# the commits since the last v* tag: `!` / BREAKING CHANGE → major, feat → minor, anything else → patch.
+# It is a prediction: this script and the drafter each parse titles by their own rules, which are not
+# identical, and the drafter's result is the one that counts. They can differ, for example, on a
+# BREAKING CHANGE footer, a `test!:` title, an uppercase type, no space after the colon, or after
+# someone pushes to main by hand (the drafter counts merged PRs since the last *published* release,
+# this script reads commits since the last tag).
 #
 #   scripts/next-version.sh [base] [head]   # default: last v* tag reachable from HEAD .. HEAD
 #   scripts/next-version.sh base head "<subject>"   # + one more commit title: what a PR squash-merged

@@ -1,4 +1,4 @@
-# release-drafter (v7) drafts the next GitHub Release: every PR merged since the last published
+# release-drafter (v8) drafts the next GitHub Release: every PR merged since the last published
 # release is filed by its Conventional Commits title (`when.conventional` parses the title; no labels),
 # and the next version comes from the matching category's semver-increment:
 # `!` → major, feat → minor, everything else → patch.
@@ -47,7 +47,7 @@ categories:
   - type: version-resolver
     semver-increment: patch
 
-change-template: "- $TITLE (#$NUMBER) @$AUTHOR"
+change-template: "- $CHANGE_TITLE ($CHANGE_REFERENCE) @$CHANGE_AUTHOR"
 change-title-escapes: '\<*_&'
 no-changes-template: "- no changes"
 

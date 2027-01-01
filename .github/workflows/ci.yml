@@ -133,7 +133,7 @@ jobs:
       # Binary only. The action's own cache is keyed on go.mod (none at the root of a go.work repo, so
       # `…-<7-day interval>-nogomod`) and written by any non-pull_request run, a dispatch on a
       # dependabot branch included (#614): skip-cache turns both off, the two steps below replace it.
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with: { version: v2.14.0, install-only: true, skip-cache: true }
       # ~/.cache/golangci-lint (what `task lint` reads by default), keyed on what changes its content:
       # the installed version (the only place the version is written is the step above), go.sum,
