@@ -84,8 +84,8 @@ func (ca *testCA) file(t *testing.T) string {
 	return path
 }
 
-// leaf is a server certificate for tlsCertName and tlsCertIP, never for the
-// 127.0.0.1 the tests dial.
+// leaf is a server certificate for tlsCertName and tlsCertIP, not for the
+// 127.0.0.1 the tests dial unless change says so.
 func (ca *testCA) leaf(t *testing.T, change func(*x509.Certificate)) tls.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{
@@ -105,15 +105,16 @@ func (ca *testCA) leaf(t *testing.T, change func(*x509.Certificate)) tls.Certifi
 }
 
 // startTLSPostgres answers a Postgres SSLRequest, does the TLS handshake with
-// cert, reads the startup message and hangs up. handshakes counts the ones the
-// client accepted.
-func startTLSPostgres(t *testing.T, cert tls.Certificate) (addr string, handshakes *atomic.Int32) {
+// cert, reads the startup message and hangs up. accepted stops the server, waits
+// for every connection it took to be handled, and returns how many of them got
+// a startup message, that is, how many times the client accepted cert.
+func startTLSPostgres(t *testing.T, cert tls.Certificate) (addr string, accepted func() int32) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handshakes = new(atomic.Int32)
+	var handshakes atomic.Int32
 	serve := func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
 		if conn.SetDeadline(time.Now().Add(10*time.Second)) != nil {
@@ -150,12 +151,16 @@ func startTLSPostgres(t *testing.T, cert tls.Certificate) (addr string, handshak
 			wg.Go(func() { serve(conn) })
 		}
 	}()
-	t.Cleanup(func() {
+	stop := func() {
 		_ = ln.Close()
 		<-done
 		wg.Wait()
-	})
-	return ln.Addr().String(), handshakes
+	}
+	t.Cleanup(stop)
+	return ln.Addr().String(), func() int32 {
+		stop()
+		return handshakes.Load()
+	}
 }
 
 // assertTLSServerError opens addr through NewDB and through migrate, with and
@@ -234,9 +239,9 @@ func TestConnErrors_VerifyCACertificate(t *testing.T) {
 		"valid": {kind: "connection failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			addr, handshakes := startTLSPostgres(t, ca.leaf(t, tc.change))
+			addr, accepted := startTLSPostgres(t, ca.leaf(t, tc.change))
 			assertTLSServerError(t, addr, query, tc.kind)
-			if tc.change == nil && handshakes.Load() == 0 {
+			if tc.change == nil && accepted() == 0 {
 				t.Fatal("the client never accepted the valid certificate")
 			}
 		})
@@ -249,9 +254,15 @@ func TestConnErrors_VerifyCACertificate(t *testing.T) {
 func TestConnErrors_VerifyCAHostName(t *testing.T) {
 	const child = "POSTGRES_TLS_ROOTS_CHILD"
 	if os.Getenv(child) == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		deadline := time.Now().Add(time.Minute)
+		if d, ok := t.Deadline(); ok && d.Add(-5*time.Second).Before(deadline) {
+			deadline = d.Add(-5 * time.Second) // leave time to report
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConnErrors_VerifyCAHostName$", "-test.v")
+		// The child's own limit ends it even if this process dies first.
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestConnErrors_VerifyCAHostName$", "-test.v",
+			"-test.timeout="+min(30*time.Second, time.Until(deadline)).String())
 		home := t.TempDir() // no ~/.postgresql/root.crt
 		cmd.Env = append(os.Environ(), child+"=1", "GODEBUG=x509usefallbackroots=1",
 			"HOME="+home, "PGSSLROOTCERT=")
@@ -267,6 +278,26 @@ func TestConnErrors_VerifyCAHostName(t *testing.T) {
 	roots.AddCert(ca.cert)
 	x509.SetFallbackRoots(roots)
 
-	addr, _ := startTLSPostgres(t, ca.leaf(t, nil))
-	assertTLSServerError(t, addr, "sslmode=verify-ca", "TLS handshake failed")
+	// An untrusted CA would be a TLS error too, so the control shows that the
+	// same CA is trusted once the certificate names the host that is dialed.
+	for name, tc := range map[string]struct {
+		change  func(*x509.Certificate)
+		kind    string
+		trusted bool
+	}{
+		"other host": {kind: "TLS handshake failed"},
+		"dialed host": {
+			change:  func(c *x509.Certificate) { c.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")} },
+			kind:    "connection failed",
+			trusted: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			addr, accepted := startTLSPostgres(t, ca.leaf(t, tc.change))
+			assertTLSServerError(t, addr, "sslmode=verify-ca", tc.kind)
+			if n := accepted(); (n > 0) != tc.trusted {
+				t.Fatalf("the client accepted the certificate %d times, want accepted = %v", n, tc.trusted)
+			}
+		})
+	}
 }
