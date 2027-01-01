@@ -505,6 +505,12 @@ coverage.txt
 configs/*
 !configs/*.example.*
 
+# local override files that task loads automatically next to the root Taskfile
+/Taskfile.override.yml
+/taskfile.override.yml
+/Taskfile.override.yaml
+/taskfile.override.yaml
+
 ### Monorepo ###
 .turbo/
 .next/
