@@ -4,7 +4,9 @@
 # `!` / BREAKING CHANGE → major, feat → minor, anything else → patch (test is excluded from the
 # notes but the resolver still defaults to patch). The drafter itself counts merged PRs since the
 # last *published* release and resolves on their titles; on main every commit is a squash-merged PR
-# with that title, so the two agree unless someone pushed to main by hand.
+# with that title, so the two agree unless someone pushed to main by hand, or a commit carries a
+# BREAKING CHANGE footer or is titled `test!:`: this script says major for both, while the drafter
+# reads titles only and drops `test` before resolving.
 #
 #   scripts/next-version.sh [base] [head]   # default: last v* tag reachable from HEAD .. HEAD
 #   scripts/next-version.sh base head "<subject>"   # + one more commit title: what a PR squash-merged

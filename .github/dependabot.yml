@@ -13,7 +13,8 @@
 # github-actions: every third-party `uses:` is pinned to a commit SHA with its tag as a trailing
 # comment (`@<sha> # v7`); Dependabot bumps the SHA and rewrites that comment together. Local
 # `./.github/actions/*` are not versioned, but their own `uses:` are scanned. A bump touches CI only, so it cuts no release.
-# Titles: `build(deps): …` (`ci(deps): …` for Actions) so release-drafter files them under Dependencies.
+# Titles: `build(deps): …`, which release-drafter files under Dependencies, and `ci(deps): …` for Actions,
+# which it files under Maintenance.
 version: 2
 updates:
   - package-ecosystem: gomod
