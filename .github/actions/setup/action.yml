@@ -111,9 +111,26 @@ runs:
         restore-keys: |
           gobuild-${{ runner.os }}-${{ steps.plan.outputs.group }}-
 
-    - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
+    - id: task-version
+      shell: bash
+      run: echo "version=3.55.0" >> "$GITHUB_OUTPUT"
+
+    # setup-task does not retry a 403 on the release download, so a failed install is tried once more.
+    - id: task-install
+      uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
+      continue-on-error: true
       with:
-        version: 3.54.0
+        version: ${{ steps.task-version.outputs.version }}
+        repo-token: ${{ github.token }}
+
+    - if: steps.task-install.outcome == 'failure'
+      shell: bash
+      run: sleep 10
+
+    - if: steps.task-install.outcome == 'failure'
+      uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e # v2
+      with:
+        version: ${{ steps.task-version.outputs.version }}
         repo-token: ${{ github.token }}
 
     # Key on the pinned tool versions (and the Go toolchain that compiles them), not on
